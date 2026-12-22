@@ -56,5 +56,5 @@ desktop-file-install --delete-original \
 %{_datadir}/icons/hicolor/*/apps/%{name}.png
 
 %changelog
-* Tue Dec 22 2026 Music Assistant Contributors <support@music-assistant.io> - 0.1.0-1
+* Tue Dec 22 2026 Lukasz Tuz <lukasz@bitsandpixels.io> - 0.1.0-1
 - Complete native Sailfish OS Music Assistant client with library browsing, search, queue/player group control, MPRIS, and Sendspin local/Bluetooth playback
