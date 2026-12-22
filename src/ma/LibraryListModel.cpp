@@ -4,6 +4,7 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QPointer>
 
 namespace ma {
 
@@ -330,13 +331,14 @@ void LibraryListModel::fetchPage(int offset, bool reset)
         args.insert(QStringLiteral("album_types"), QJsonArray{m_albumTypeFilter});
     }
 
-    m_client->sendCommand(endpoint, args, [this, gen, reset](const QJsonValue &res, const QString &err) {
-        if (gen != m_generation) {
+    QPointer<LibraryListModel> guard(this);
+    m_client->sendCommand(endpoint, args, this, [guard, gen, reset](const QJsonValue &res, const QString &err) {
+        if (!guard || gen != guard->m_generation) {
             return;
         }
-        setLoading(false);
+        guard->setLoading(false);
         if (!err.isEmpty()) {
-            setErrorText(err);
+            guard->setErrorText(err);
             return;
         }
 
@@ -344,22 +346,22 @@ void LibraryListModel::fetchPage(int offset, bool reset)
                                    ? res.toArray()
                                    : res.toObject().value(QStringLiteral("items")).toArray();
         QVector<MediaItem> parsed = MaJson::parseMediaItemArray(arr);
-        m_hasMore = parsed.size() >= kPageSize;
+        guard->m_hasMore = parsed.size() >= kPageSize;
 
         if (reset) {
-            beginResetModel();
-            m_items = std::move(parsed);
-            endResetModel();
+            guard->beginResetModel();
+            guard->m_items = std::move(parsed);
+            guard->endResetModel();
         } else if (!parsed.isEmpty()) {
-            const int first = m_items.size();
+            const int first = guard->m_items.size();
             const int last = first + parsed.size() - 1;
-            beginInsertRows(QModelIndex(), first, last);
+            guard->beginInsertRows(QModelIndex(), first, last);
             for (const MediaItem &item : parsed) {
-                m_items.append(item);
+                guard->m_items.append(item);
             }
-            endInsertRows();
+            guard->endInsertRows();
         }
-        emit countChanged();
+        emit guard->countChanged();
     });
 }
 

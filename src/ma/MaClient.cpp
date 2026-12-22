@@ -31,7 +31,12 @@ MaClient::MaClient(IMaTransport *transport, QObject *parent)
 MaClient::~MaClient()
 {
     m_timeoutTimer.stop();
-    failAllPending(QStringLiteral("Client destroyed"));
+    for (auto it = m_pendingCalls.begin(); it != m_pendingCalls.end(); ++it) {
+        if (it->destroyConn) {
+            QObject::disconnect(it->destroyConn);
+        }
+    }
+    m_pendingCalls.clear();
 }
 
 MaClient::ClientState MaClient::state() const
@@ -94,7 +99,7 @@ QUrl MaClient::buildWebSocketUrl(const QUrl &baseUrl)
 
 void MaClient::connectAndAuthenticate(const QUrl &baseUrl, const QString &accessToken)
 {
-    failAllPending(QStringLiteral("Reconnecting"));
+    failAllPending(tr("Reconnecting"));
     m_serverBaseUrl = baseUrl;
     m_accessToken = accessToken;
     m_schemaVersion = 0;
@@ -105,12 +110,12 @@ void MaClient::connectAndAuthenticate(const QUrl &baseUrl, const QString &access
 
     const QUrl wsUrl = buildWebSocketUrl(baseUrl);
     if (!wsUrl.isValid()) {
-        setLastError(QStringLiteral("Invalid Music Assistant server URL"));
+        setLastError(tr("Invalid Music Assistant server URL"));
         setState(ClientState::Disconnected);
         return;
     }
     if (!m_transport) {
-        setLastError(QStringLiteral("Transport is not initialized"));
+        setLastError(tr("Transport is not initialized"));
         setState(ClientState::Disconnected);
         return;
     }
@@ -122,7 +127,9 @@ void MaClient::connectAndAuthenticate(const QUrl &baseUrl, const QString &access
 void MaClient::disconnectFromServer()
 {
     m_timeoutTimer.stop();
-    failAllPending(QStringLiteral("Disconnected"));
+    failAllPending(tr("Disconnected"));
+    m_accessToken.fill(QChar(0));
+    m_accessToken.clear();
     if (m_transport) {
         m_transport->disconnectFromServer();
     }
@@ -134,9 +141,18 @@ QString MaClient::sendCommand(const QString &command,
                               ResponseCallback callback,
                               int timeoutMs)
 {
+    return sendCommand(command, args, nullptr, std::move(callback), timeoutMs);
+}
+
+QString MaClient::sendCommand(const QString &command,
+                              const QJsonObject &args,
+                              QObject *context,
+                              ResponseCallback callback,
+                              int timeoutMs)
+{
     if (!m_transport || m_transport->state() != IMaTransport::ConnectionState::Connected) {
         if (callback) {
-            callback(QJsonValue(), QStringLiteral("Not connected to server"));
+            callback(QJsonValue(), tr("Not connected to server"));
         }
         return QString();
     }
@@ -153,6 +169,16 @@ QString MaClient::sendCommand(const QString &command,
     call.command = command;
     call.callback = std::move(callback);
     call.deadlineMs = m_clock.elapsed() + qMax(1000, timeoutMs);
+    if (context) {
+        call.context = context;
+        call.hasContext = true;
+        call.destroyConn = connect(context, &QObject::destroyed, this, [this, messageId]() {
+            m_pendingCalls.remove(messageId);
+            if (m_pendingCalls.isEmpty()) {
+                m_timeoutTimer.stop();
+            }
+        });
+    }
     m_pendingCalls.insert(messageId, std::move(call));
 
     if (!m_timeoutTimer.isActive()) {
@@ -182,7 +208,7 @@ void MaClient::onTransportConnected()
 void MaClient::onTransportDisconnected(const QString &reason)
 {
     m_timeoutTimer.stop();
-    failAllPending(reason.isEmpty() ? QStringLiteral("Connection closed") : reason);
+    failAllPending(reason.isEmpty() ? tr("Connection closed") : reason);
 
     if (m_state != ClientState::AuthFailed && m_state != ClientState::SchemaUnsupported) {
         if (!reason.isEmpty()) {
@@ -202,7 +228,7 @@ void MaClient::sendAuthCommand()
     QJsonObject args;
     args.insert(QStringLiteral("token"), m_accessToken);
 
-    sendCommand(QStringLiteral("auth"), args, [this](const QJsonValue &result, const QString &error) {
+    sendCommand(QStringLiteral("auth"), args, this, [this](const QJsonValue &result, const QString &error) {
         if (!error.isEmpty()) {
             if (m_transport) {
                 m_transport->haltReconnect();
@@ -217,7 +243,7 @@ void MaClient::sendAuthCommand()
             const QJsonObject resObj = result.toObject();
             if (resObj.contains(QStringLiteral("authenticated"))
                 && !resObj.value(QStringLiteral("authenticated")).toBool(true)) {
-                const QString msg = QStringLiteral("Authentication rejected by server");
+                const QString msg = tr("Authentication rejected by server");
                 if (m_transport) {
                     m_transport->haltReconnect();
                 }
@@ -235,7 +261,7 @@ void MaClient::sendAuthCommand()
 
 void MaClient::sendServerInfoCommand()
 {
-    sendCommand(QStringLiteral("server/info"), QJsonObject(),
+    sendCommand(QStringLiteral("server/info"), QJsonObject(), this,
                 [this](const QJsonValue &result, const QString &error) {
         if (!error.isEmpty()) {
             if (m_schemaVersion >= kMinSchemaVersion) {
@@ -248,13 +274,16 @@ void MaClient::sendServerInfoCommand()
                 emit authenticated(info);
                 return;
             }
+            if (m_transport) {
+                m_transport->disconnectFromServer();
+            }
             setLastError(error);
             setState(ClientState::Disconnected);
             return;
         }
 
         if (!result.isObject()) {
-            const QString msg = QStringLiteral("Invalid server/info response");
+            const QString msg = tr("Invalid server/info response");
             setLastError(msg);
             setState(ClientState::SchemaUnsupported);
             emit schemaTooOld(0, kMinSchemaVersion);
@@ -267,7 +296,7 @@ void MaClient::sendServerInfoCommand()
             if (m_transport) {
                 m_transport->haltReconnect();
             }
-            const QString msg = QStringLiteral("Server schema version %1 is older than required %2")
+            const QString msg = tr("Server schema version %1 is older than required %2")
                                     .arg(m_schemaVersion)
                                     .arg(kMinSchemaVersion);
             setLastError(msg);
@@ -310,8 +339,14 @@ void MaClient::onTextMessageReceived(const QString &message)
             return;
         }
         const PendingCall call = m_pendingCalls.take(msgId);
+        if (call.destroyConn) {
+            QObject::disconnect(call.destroyConn);
+        }
         if (m_pendingCalls.isEmpty()) {
             m_timeoutTimer.stop();
+        }
+        if (call.hasContext && call.context.isNull()) {
+            return;
         }
 
         if (obj.contains(QStringLiteral("error_code")) && !obj.value(QStringLiteral("error_code")).isNull()) {
@@ -319,7 +354,7 @@ void MaClient::onTextMessageReceived(const QString &message)
             const QString details = obj.value(QStringLiteral("details")).toString();
             const QString errMsg = !details.isEmpty()
                                        ? details
-                                       : QStringLiteral("Server error (%1)").arg(errCode);
+                                       : tr("Server error (%1)").arg(errCode);
             if (call.callback) {
                 call.callback(QJsonValue(), errMsg);
             }
@@ -382,9 +417,15 @@ void MaClient::onTimeoutSweep()
     }
     for (const QString &id : expiredIds) {
         const PendingCall call = m_pendingCalls.take(id);
+        if (call.destroyConn) {
+            QObject::disconnect(call.destroyConn);
+        }
+        if (call.hasContext && call.context.isNull()) {
+            continue;
+        }
         if (call.callback) {
             call.callback(QJsonValue(),
-                          QStringLiteral("Request '%1' timed out").arg(call.command));
+                          tr("Request '%1' timed out").arg(call.command));
         }
     }
     if (m_pendingCalls.isEmpty()) {
@@ -401,6 +442,12 @@ void MaClient::failAllPending(const QString &reason)
     m_pendingCalls.clear();
     m_timeoutTimer.stop();
     for (auto it = pending.cbegin(); it != pending.cend(); ++it) {
+        if (it->destroyConn) {
+            QObject::disconnect(it->destroyConn);
+        }
+        if (it->hasContext && it->context.isNull()) {
+            continue;
+        }
         if (it->callback) {
             it->callback(QJsonValue(), reason);
         }

@@ -1,5 +1,7 @@
 #include "ma/MaModels.h"
 
+#include <QCoreApplication>
+#include <QLocale>
 #include <QUrl>
 #include <QUrlQuery>
 
@@ -85,15 +87,49 @@ QString formatAudioBadge(const QJsonObject &streamDetails)
     if (sampleRate > 0) {
         const double khz = static_cast<double>(sampleRate) / 1000.0;
         if (sampleRate % 1000 == 0) {
-            parts.append(QStringLiteral("%1kHz").arg(sampleRate / 1000));
+            parts.append(QCoreApplication::translate("ma::MaModels", "%1kHz").arg(sampleRate / 1000));
         } else {
-            parts.append(QStringLiteral("%1kHz").arg(QString::number(khz, 'f', 1)));
+            parts.append(QCoreApplication::translate("ma::MaModels", "%1kHz")
+                             .arg(QLocale().toString(khz, 'f', 1)));
         }
     }
     if (bitDepth > 0) {
-        parts.append(QStringLiteral("%1-bit").arg(bitDepth));
+        parts.append(QCoreApplication::translate("ma::MaModels", "%1-bit").arg(bitDepth));
     }
     return parts.join(QStringLiteral(" • "));
+}
+
+QString localizedMediaType(const QString &mediaType)
+{
+    if (mediaType == QLatin1String("artist")) {
+        return QCoreApplication::translate("ma::MaModels", "Artist");
+    }
+    if (mediaType == QLatin1String("album")) {
+        return QCoreApplication::translate("ma::MaModels", "Album");
+    }
+    if (mediaType == QLatin1String("track")) {
+        return QCoreApplication::translate("ma::MaModels", "Track");
+    }
+    if (mediaType == QLatin1String("playlist")) {
+        return QCoreApplication::translate("ma::MaModels", "Playlist");
+    }
+    if (mediaType == QLatin1String("radio")) {
+        return QCoreApplication::translate("ma::MaModels", "Radio");
+    }
+    if (mediaType == QLatin1String("podcast")) {
+        return QCoreApplication::translate("ma::MaModels", "Podcast");
+    }
+    if (mediaType == QLatin1String("audiobook")) {
+        return QCoreApplication::translate("ma::MaModels", "Audiobook");
+    }
+    if (mediaType == QLatin1String("folder")) {
+        return QCoreApplication::translate("ma::MaModels", "Folder");
+    }
+    QString fallback = mediaType;
+    if (!fallback.isEmpty()) {
+        fallback[0] = fallback[0].toUpper();
+    }
+    return fallback;
 }
 
 } // namespace
@@ -228,7 +264,8 @@ MediaItem parseMediaItem(const QJsonObject &obj)
     }
 
     if (!item.artistsText.isEmpty() && !item.albumName.isEmpty()) {
-        item.subtitle = QStringLiteral("%1 • %2").arg(item.artistsText, item.albumName);
+        item.subtitle = QCoreApplication::translate("ma::MaModels", "%1 • %2")
+                            .arg(item.artistsText, item.albumName);
     } else if (!item.artistsText.isEmpty()) {
         item.subtitle = item.artistsText;
     } else if (!item.albumName.isEmpty()) {
@@ -236,9 +273,7 @@ MediaItem parseMediaItem(const QJsonObject &obj)
     } else if (item.year > 0) {
         item.subtitle = QString::number(item.year);
     } else if (!item.mediaType.isEmpty() && item.mediaType != QLatin1String("unknown")) {
-        QString t = item.mediaType;
-        t[0] = t[0].toUpper();
-        item.subtitle = t;
+        item.subtitle = localizedMediaType(item.mediaType);
     }
 
     return item;

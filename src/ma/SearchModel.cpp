@@ -5,6 +5,7 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QPointer>
 
 namespace ma {
 
@@ -110,37 +111,38 @@ void SearchModel::executeSearch()
     args.insert(QStringLiteral("search_query"), trimmed);
     args.insert(QStringLiteral("limit"), 20);
 
-    m_client->sendCommand(QStringLiteral("music/search"), args,
-                          [this, gen](const QJsonValue &res, const QString &err) {
-        if (gen != m_generation) {
+    QPointer<SearchModel> guard(this);
+    m_client->sendCommand(QStringLiteral("music/search"), args, this,
+                          [guard, gen](const QJsonValue &res, const QString &err) {
+        if (!guard || gen != guard->m_generation) {
             return;
         }
-        setLoading(false);
+        guard->setLoading(false);
         if (!err.isEmpty()) {
-            setErrorText(err);
+            guard->setErrorText(err);
             return;
         }
 
         const QJsonObject obj = res.toObject();
-        m_artists = MaJson::mediaItemsToVariantList(
+        guard->m_artists = MaJson::mediaItemsToVariantList(
             MaJson::parseMediaItemArray(obj.value(QStringLiteral("artists")).toArray()));
-        m_albums = MaJson::mediaItemsToVariantList(
+        guard->m_albums = MaJson::mediaItemsToVariantList(
             MaJson::parseMediaItemArray(obj.value(QStringLiteral("albums")).toArray()));
-        m_tracks = MaJson::mediaItemsToVariantList(
+        guard->m_tracks = MaJson::mediaItemsToVariantList(
             MaJson::parseMediaItemArray(obj.value(QStringLiteral("tracks")).toArray()));
-        m_playlists = MaJson::mediaItemsToVariantList(
+        guard->m_playlists = MaJson::mediaItemsToVariantList(
             MaJson::parseMediaItemArray(obj.value(QStringLiteral("playlists")).toArray()));
 
         const QJsonArray radioArr = obj.contains(QStringLiteral("radio"))
                                         ? obj.value(QStringLiteral("radio")).toArray()
                                         : obj.value(QStringLiteral("radios")).toArray();
-        m_radios = MaJson::mediaItemsToVariantList(MaJson::parseMediaItemArray(radioArr));
-        m_podcasts = MaJson::mediaItemsToVariantList(
+        guard->m_radios = MaJson::mediaItemsToVariantList(MaJson::parseMediaItemArray(radioArr));
+        guard->m_podcasts = MaJson::mediaItemsToVariantList(
             MaJson::parseMediaItemArray(obj.value(QStringLiteral("podcasts")).toArray()));
-        m_audiobooks = MaJson::mediaItemsToVariantList(
+        guard->m_audiobooks = MaJson::mediaItemsToVariantList(
             MaJson::parseMediaItemArray(obj.value(QStringLiteral("audiobooks")).toArray()));
 
-        emit resultsChanged();
+        emit guard->resultsChanged();
     });
 }
 

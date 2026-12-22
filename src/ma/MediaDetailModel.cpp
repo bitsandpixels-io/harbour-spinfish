@@ -5,6 +5,7 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QPointer>
 
 namespace ma {
 
@@ -110,32 +111,33 @@ void MediaDetailModel::reload()
         args.insert(QStringLiteral("uri"), m_uri);
     }
 
-    m_client->sendCommand(cmd, args, [this, gen](const QJsonValue &res, const QString &err) {
-        if (gen != m_generation) {
+    QPointer<MediaDetailModel> guard(this);
+    m_client->sendCommand(cmd, args, this, [guard, gen](const QJsonValue &res, const QString &err) {
+        if (!guard || gen != guard->m_generation) {
             return;
         }
         if (err.isEmpty() && res.isObject()) {
             const MediaItem parsed = MaJson::parseMediaItem(res.toObject());
-            m_item = MaJson::mediaItemToVariantMap(parsed);
-            if (m_itemId.isEmpty()) {
-                m_itemId = parsed.itemId;
+            guard->m_item = MaJson::mediaItemToVariantMap(parsed);
+            if (guard->m_itemId.isEmpty()) {
+                guard->m_itemId = parsed.itemId;
             }
-            if (m_mediaType.isEmpty()) {
-                m_mediaType = parsed.mediaType;
+            if (guard->m_mediaType.isEmpty()) {
+                guard->m_mediaType = parsed.mediaType;
             }
-            if (m_provider.isEmpty()) {
-                m_provider = parsed.provider;
+            if (guard->m_provider.isEmpty()) {
+                guard->m_provider = parsed.provider;
             }
-            if (m_uri.isEmpty()) {
-                m_uri = parsed.uri;
+            if (guard->m_uri.isEmpty()) {
+                guard->m_uri = parsed.uri;
             }
-            emit itemChanged();
-            loadSubItems(gen);
+            emit guard->itemChanged();
+            guard->loadSubItems(gen);
         } else if (!err.isEmpty()) {
-            m_errorText = err;
-            emit errorTextChanged();
+            guard->m_errorText = err;
+            emit guard->errorTextChanged();
         }
-        decrementPending();
+        guard->decrementPending();
     });
 }
 
@@ -179,36 +181,43 @@ void MediaDetailModel::loadSubItems(quint64 gen)
     baseArgs.insert(QStringLiteral("item_id"), m_itemId);
     baseArgs.insert(QStringLiteral("provider_instance_id_or_domain"), m_provider);
 
+    QPointer<MediaDetailModel> guard(this);
     if (m_mediaType == QLatin1String("artist")) {
         m_pending += 2;
         emit loadingChanged();
 
         QJsonObject albumArgs = baseArgs;
         albumArgs.insert(QStringLiteral("in_library_only"), false);
-        m_client->sendCommand(QStringLiteral("music/artists/artist_albums"), albumArgs,
-                              [this, gen](const QJsonValue &res, const QString &err) {
-            if (gen != m_generation) {
+        m_client->sendCommand(QStringLiteral("music/artists/artist_albums"), albumArgs, this,
+                              [guard, gen](const QJsonValue &res, const QString &err) {
+            if (!guard || gen != guard->m_generation) {
                 return;
             }
             if (err.isEmpty()) {
-                m_albums = MaJson::mediaItemsToVariantList(MaJson::parseMediaItemArray(res.toArray()));
-                emit subItemsChanged();
+                guard->m_albums = MaJson::mediaItemsToVariantList(MaJson::parseMediaItemArray(res.toArray()));
+                emit guard->subItemsChanged();
+            } else if (guard->m_errorText.isEmpty()) {
+                guard->m_errorText = err;
+                emit guard->errorTextChanged();
             }
-            decrementPending();
+            guard->decrementPending();
         });
 
         QJsonObject trackArgs = baseArgs;
         trackArgs.insert(QStringLiteral("in_library_only"), false);
-        m_client->sendCommand(QStringLiteral("music/artists/artist_tracks"), trackArgs,
-                              [this, gen](const QJsonValue &res, const QString &err) {
-            if (gen != m_generation) {
+        m_client->sendCommand(QStringLiteral("music/artists/artist_tracks"), trackArgs, this,
+                              [guard, gen](const QJsonValue &res, const QString &err) {
+            if (!guard || gen != guard->m_generation) {
                 return;
             }
             if (err.isEmpty()) {
-                m_tracks = MaJson::mediaItemsToVariantList(MaJson::parseMediaItemArray(res.toArray()));
-                emit subItemsChanged();
+                guard->m_tracks = MaJson::mediaItemsToVariantList(MaJson::parseMediaItemArray(res.toArray()));
+                emit guard->subItemsChanged();
+            } else if (guard->m_errorText.isEmpty()) {
+                guard->m_errorText = err;
+                emit guard->errorTextChanged();
             }
-            decrementPending();
+            guard->decrementPending();
         });
     } else if (m_mediaType == QLatin1String("album")) {
         m_pending += 1;
@@ -216,16 +225,19 @@ void MediaDetailModel::loadSubItems(quint64 gen)
 
         QJsonObject args = baseArgs;
         args.insert(QStringLiteral("in_library_only"), false);
-        m_client->sendCommand(QStringLiteral("music/albums/album_tracks"), args,
-                              [this, gen](const QJsonValue &res, const QString &err) {
-            if (gen != m_generation) {
+        m_client->sendCommand(QStringLiteral("music/albums/album_tracks"), args, this,
+                              [guard, gen](const QJsonValue &res, const QString &err) {
+            if (!guard || gen != guard->m_generation) {
                 return;
             }
             if (err.isEmpty()) {
-                m_tracks = MaJson::mediaItemsToVariantList(MaJson::parseMediaItemArray(res.toArray()));
-                emit subItemsChanged();
+                guard->m_tracks = MaJson::mediaItemsToVariantList(MaJson::parseMediaItemArray(res.toArray()));
+                emit guard->subItemsChanged();
+            } else if (guard->m_errorText.isEmpty()) {
+                guard->m_errorText = err;
+                emit guard->errorTextChanged();
             }
-            decrementPending();
+            guard->decrementPending();
         });
     } else if (m_mediaType == QLatin1String("playlist")) {
         m_pending += 1;
@@ -233,37 +245,43 @@ void MediaDetailModel::loadSubItems(quint64 gen)
 
         QJsonObject args = baseArgs;
         args.insert(QStringLiteral("page"), 0);
-        m_client->sendCommand(QStringLiteral("music/playlists/playlist_tracks"), args,
-                              [this, gen](const QJsonValue &res, const QString &err) {
-            if (gen != m_generation) {
+        m_client->sendCommand(QStringLiteral("music/playlists/playlist_tracks"), args, this,
+                              [guard, gen](const QJsonValue &res, const QString &err) {
+            if (!guard || gen != guard->m_generation) {
                 return;
             }
             if (err.isEmpty()) {
                 const QJsonArray arr = res.isArray()
                                            ? res.toArray()
                                            : res.toObject().value(QStringLiteral("items")).toArray();
-                m_tracks = MaJson::mediaItemsToVariantList(MaJson::parseMediaItemArray(arr));
-                emit subItemsChanged();
+                guard->m_tracks = MaJson::mediaItemsToVariantList(MaJson::parseMediaItemArray(arr));
+                emit guard->subItemsChanged();
+            } else if (guard->m_errorText.isEmpty()) {
+                guard->m_errorText = err;
+                emit guard->errorTextChanged();
             }
-            decrementPending();
+            guard->decrementPending();
         });
     } else if (m_mediaType == QLatin1String("podcast")) {
         m_pending += 1;
         emit loadingChanged();
 
-        m_client->sendCommand(QStringLiteral("music/podcasts/podcast_episodes"), baseArgs,
-                              [this, gen](const QJsonValue &res, const QString &err) {
-            if (gen != m_generation) {
+        m_client->sendCommand(QStringLiteral("music/podcasts/podcast_episodes"), baseArgs, this,
+                              [guard, gen](const QJsonValue &res, const QString &err) {
+            if (!guard || gen != guard->m_generation) {
                 return;
             }
             if (err.isEmpty()) {
                 const QJsonArray arr = res.isArray()
                                            ? res.toArray()
                                            : res.toObject().value(QStringLiteral("items")).toArray();
-                m_tracks = MaJson::mediaItemsToVariantList(MaJson::parseMediaItemArray(arr));
-                emit subItemsChanged();
+                guard->m_tracks = MaJson::mediaItemsToVariantList(MaJson::parseMediaItemArray(arr));
+                emit guard->subItemsChanged();
+            } else if (guard->m_errorText.isEmpty()) {
+                guard->m_errorText = err;
+                emit guard->errorTextChanged();
             }
-            decrementPending();
+            guard->decrementPending();
         });
     }
 }

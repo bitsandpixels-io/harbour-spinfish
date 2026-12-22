@@ -4,6 +4,7 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QPointer>
 
 namespace ma {
 
@@ -154,14 +155,15 @@ void BrowseModel::reload()
         args.insert(QStringLiteral("path"), m_path);
     }
 
-    m_client->sendCommand(QStringLiteral("music/browse"), args,
-                          [this, gen](const QJsonValue &res, const QString &err) {
-        if (gen != m_generation) {
+    QPointer<BrowseModel> guard(this);
+    m_client->sendCommand(QStringLiteral("music/browse"), args, this,
+                          [guard, gen](const QJsonValue &res, const QString &err) {
+        if (!guard || gen != guard->m_generation) {
             return;
         }
-        setLoading(false);
+        guard->setLoading(false);
         if (!err.isEmpty()) {
-            setErrorText(err);
+            guard->setErrorText(err);
             return;
         }
 
@@ -174,10 +176,10 @@ void BrowseModel::reload()
                 it.isFolder = true;
             }
         }
-        beginResetModel();
-        m_items = std::move(parsed);
-        endResetModel();
-        emit countChanged();
+        guard->beginResetModel();
+        guard->m_items = std::move(parsed);
+        guard->endResetModel();
+        emit guard->countChanged();
     });
 }
 

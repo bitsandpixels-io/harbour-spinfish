@@ -172,6 +172,35 @@ private:
     double m_elapsedBaseSec = 0.0;
     QElapsedTimer m_elapsedClock;
     QTimer m_tickTimer;
+    quint64 m_refreshGeneration = 0;
+
+    struct ActiveStateSnapshot {
+        QString playerId;
+        QString queueId;
+        QString playerName;
+        bool hasActivePlayer = false;
+        int volume = 0;
+        bool muted = false;
+        bool isGroup = false;
+
+        bool hasActiveMedia = false;
+        QString playbackState;
+        QString title;
+        QString artist;
+        QString album;
+        QString artworkKey;
+        double duration = 0.0;
+        bool shuffle = false;
+        QString repeatMode;
+        QString audioBadge;
+        QString itemUri;
+        QString mediaType;
+        QString itemId;
+        QString provider;
+        int queueCount = 0;
+        int queueIndex = -1;
+    };
+    ActiveStateSnapshot m_lastSnapshot;
 };
 
 } // namespace ma

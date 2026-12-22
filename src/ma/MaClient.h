@@ -6,7 +6,9 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QMetaObject>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QTimer>
 #include <QUrl>
@@ -66,6 +68,12 @@ public:
                         ResponseCallback callback,
                         int timeoutMs = kDefaultTimeoutMs);
 
+    QString sendCommand(const QString &command,
+                        const QJsonObject &args,
+                        QObject *context,
+                        ResponseCallback callback,
+                        int timeoutMs = kDefaultTimeoutMs);
+
     static QUrl buildWebSocketUrl(const QUrl &baseUrl);
 
 signals:
@@ -102,6 +110,9 @@ private:
         QString command;
         ResponseCallback callback;
         qint64 deadlineMs = 0;
+        QPointer<QObject> context;
+        bool hasContext = false;
+        QMetaObject::Connection destroyConn;
     };
 
     void setState(ClientState state);

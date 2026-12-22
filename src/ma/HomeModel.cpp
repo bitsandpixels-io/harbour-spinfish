@@ -5,6 +5,7 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QPointer>
 #include <QVariantMap>
 
 namespace ma {
@@ -83,44 +84,48 @@ void HomeModel::reload()
 
     QJsonObject recentArgs;
     recentArgs.insert(QStringLiteral("limit"), 15);
-    m_client->sendCommand(QStringLiteral("music/recently_played_items"), recentArgs,
-                          [this, gen](const QJsonValue &res, const QString &err) {
-        if (gen != m_generation) {
+    QPointer<HomeModel> guard(this);
+    m_client->sendCommand(QStringLiteral("music/recently_played_items"), recentArgs, this,
+                          [guard, gen](const QJsonValue &res, const QString &err) {
+        if (!guard || gen != guard->m_generation) {
             return;
         }
         if (err.isEmpty()) {
             const QJsonArray arr = res.isArray()
                                        ? res.toArray()
                                        : res.toObject().value(QStringLiteral("items")).toArray();
-            m_recentlyPlayed = MaJson::mediaItemsToVariantList(MaJson::parseMediaItemArray(arr));
-            emit dataChanged();
-        } else if (m_errorText.isEmpty()) {
-            m_errorText = err;
-            emit errorTextChanged();
+            guard->m_recentlyPlayed = MaJson::mediaItemsToVariantList(MaJson::parseMediaItemArray(arr));
+            emit guard->dataChanged();
+        } else if (guard->m_errorText.isEmpty()) {
+            guard->m_errorText = err;
+            emit guard->errorTextChanged();
         }
-        updateLoadingState();
+        guard->updateLoadingState();
     });
 
     QJsonObject progressArgs;
     progressArgs.insert(QStringLiteral("limit"), 15);
-    m_client->sendCommand(QStringLiteral("music/in_progress_items"), progressArgs,
-                          [this, gen](const QJsonValue &res, const QString &err) {
-        if (gen != m_generation) {
+    m_client->sendCommand(QStringLiteral("music/in_progress_items"), progressArgs, this,
+                          [guard, gen](const QJsonValue &res, const QString &err) {
+        if (!guard || gen != guard->m_generation) {
             return;
         }
         if (err.isEmpty()) {
             const QJsonArray arr = res.isArray()
                                        ? res.toArray()
                                        : res.toObject().value(QStringLiteral("items")).toArray();
-            m_inProgress = MaJson::mediaItemsToVariantList(MaJson::parseMediaItemArray(arr));
-            emit dataChanged();
+            guard->m_inProgress = MaJson::mediaItemsToVariantList(MaJson::parseMediaItemArray(arr));
+            emit guard->dataChanged();
+        } else if (guard->m_errorText.isEmpty()) {
+            guard->m_errorText = err;
+            emit guard->errorTextChanged();
         }
-        updateLoadingState();
+        guard->updateLoadingState();
     });
 
-    m_client->sendCommand(QStringLiteral("music/recommendations"), QJsonObject(),
-                          [this, gen](const QJsonValue &res, const QString &err) {
-        if (gen != m_generation) {
+    m_client->sendCommand(QStringLiteral("music/recommendations"), QJsonObject(), this,
+                          [guard, gen](const QJsonValue &res, const QString &err) {
+        if (!guard || gen != guard->m_generation) {
             return;
         }
         if (err.isEmpty()) {
@@ -140,10 +145,13 @@ void HomeModel::reload()
                 gm.insert(QStringLiteral("items"), MaJson::mediaItemsToVariantList(grp.items));
                 groups.append(gm);
             }
-            m_recommendations = groups;
-            emit dataChanged();
+            guard->m_recommendations = groups;
+            emit guard->dataChanged();
+        } else if (guard->m_errorText.isEmpty()) {
+            guard->m_errorText = err;
+            emit guard->errorTextChanged();
         }
-        updateLoadingState();
+        guard->updateLoadingState();
     });
 }
 

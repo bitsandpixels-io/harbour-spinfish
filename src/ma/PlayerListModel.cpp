@@ -5,10 +5,29 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QPointer>
 
 #include <algorithm>
 
 namespace ma {
+
+namespace {
+bool playerSortLess(const PlayerInfo &a, const PlayerInfo &b)
+{
+    if (a.available != b.available) {
+        return a.available > b.available;
+    }
+    const int foldedCmp = QString::localeAwareCompare(a.name.toCaseFolded(), b.name.toCaseFolded());
+    if (foldedCmp != 0) {
+        return foldedCmp < 0;
+    }
+    const int exactCmp = QString::localeAwareCompare(a.name, b.name);
+    if (exactCmp != 0) {
+        return exactCmp < 0;
+    }
+    return a.playerId < b.playerId;
+}
+} // namespace
 
 PlayerListModel::PlayerListModel(MaClient *client,
                                  SettingsStore *settings,
@@ -424,58 +443,71 @@ void PlayerListModel::refresh()
         return;
     }
 
-    m_client->sendCommand(QStringLiteral("players/all"), QJsonObject(),
-                          [this](const QJsonValue &res, const QString &err) {
-        if (!err.isEmpty() || !res.isArray()) {
+    const quint64 gen = ++m_refreshGeneration;
+    QPointer<PlayerListModel> guard(this);
+
+    m_client->sendCommand(QStringLiteral("players/all"), QJsonObject(), this,
+                          [guard, gen](const QJsonValue &res, const QString &err) {
+        if (!guard || gen != guard->m_refreshGeneration) {
             return;
         }
-        const QString prevQueue = activeQueueId();
-        beginResetModel();
-        m_players.clear();
+        if (!err.isEmpty()) {
+            emit guard->commandError(err);
+            return;
+        }
+        if (!res.isArray()) {
+            return;
+        }
+        const QString prevQueue = guard->activeQueueId();
+        guard->beginResetModel();
+        guard->m_players.clear();
         const QJsonArray arr = res.toArray();
-        m_players.reserve(arr.size());
+        guard->m_players.reserve(arr.size());
         for (const QJsonValue &v : arr) {
             if (v.isObject()) {
-                m_players.append(MaJson::parsePlayerInfo(v.toObject()));
+                guard->m_players.append(MaJson::parsePlayerInfo(v.toObject()));
             }
         }
-        std::sort(m_players.begin(), m_players.end(), [](const PlayerInfo &a, const PlayerInfo &b) {
-            if (a.available != b.available) {
-                return a.available > b.available;
-            }
-            return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
-        });
-        endResetModel();
+        std::sort(guard->m_players.begin(), guard->m_players.end(), playerSortLess);
+        guard->endResetModel();
 
-        ensureActiveSelection();
-        emitActiveStateChanges(prevQueue);
+        guard->ensureActiveSelection();
+        guard->emitActiveStateChanges(prevQueue);
     });
 
-    m_client->sendCommand(QStringLiteral("player_queues/all"), QJsonObject(),
-                          [this](const QJsonValue &res, const QString &err) {
-        if (!err.isEmpty() || !res.isArray()) {
+    m_client->sendCommand(QStringLiteral("player_queues/all"), QJsonObject(), this,
+                          [guard, gen](const QJsonValue &res, const QString &err) {
+        if (!guard || gen != guard->m_refreshGeneration) {
             return;
         }
-        const QString prevQueue = activeQueueId();
-        m_queues.clear();
+        if (!err.isEmpty()) {
+            emit guard->commandError(err);
+            return;
+        }
+        if (!res.isArray()) {
+            return;
+        }
+        const QString prevQueue = guard->activeQueueId();
+        guard->m_queues.clear();
         const QJsonArray arr = res.toArray();
         for (const QJsonValue &v : arr) {
             if (v.isObject()) {
                 const QueueInfo q = MaJson::parseQueueInfo(v.toObject());
                 if (!q.queueId.isEmpty()) {
-                    m_queues.insert(q.queueId, q);
+                    guard->m_queues.insert(q.queueId, q);
                 }
             }
         }
-        if (!m_players.isEmpty()) {
-            emit dataChanged(index(0), index(m_players.size() - 1));
+        if (!guard->m_players.isEmpty()) {
+            emit guard->dataChanged(guard->index(0), guard->index(guard->m_players.size() - 1));
         }
-        emitActiveStateChanges(prevQueue);
+        guard->emitActiveStateChanges(prevQueue);
     });
 }
 
 void PlayerListModel::clear()
 {
+    ++m_refreshGeneration;
     const QString prevQueue = activeQueueId();
     beginResetModel();
     m_players.clear();
@@ -547,14 +579,15 @@ void PlayerListModel::seek(double positionSeconds, const QString &playerId)
     const QString targetId = playerId.isEmpty() ? m_activePlayerId : playerId;
     const QString qid = resolveQueueIdForPlayer(targetId);
     const int pos = qMax(0, static_cast<int>(positionSeconds + 0.5));
+    QPointer<PlayerListModel> guard(this);
     if (!qid.isEmpty() && m_queues.contains(qid)) {
         QJsonObject args;
         args.insert(QStringLiteral("queue_id"), qid);
         args.insert(QStringLiteral("position"), pos);
-        m_client->sendCommand(QStringLiteral("player_queues/seek"), args,
-                              [this](const QJsonValue &, const QString &err) {
-            if (!err.isEmpty()) {
-                emit commandError(err);
+        m_client->sendCommand(QStringLiteral("player_queues/seek"), args, this,
+                              [guard](const QJsonValue &, const QString &err) {
+            if (guard && !err.isEmpty()) {
+                emit guard->commandError(err);
             }
         });
     } else {
@@ -565,10 +598,10 @@ void PlayerListModel::seek(double positionSeconds, const QString &playerId)
         QJsonObject args;
         args.insert(QStringLiteral("player_id"), leaderId);
         args.insert(QStringLiteral("position"), pos);
-        m_client->sendCommand(QStringLiteral("players/cmd/seek"), args,
-                              [this](const QJsonValue &, const QString &err) {
-            if (!err.isEmpty()) {
-                emit commandError(err);
+        m_client->sendCommand(QStringLiteral("players/cmd/seek"), args, this,
+                              [guard](const QJsonValue &, const QString &err) {
+            if (guard && !err.isEmpty()) {
+                emit guard->commandError(err);
             }
         });
     }
@@ -586,10 +619,11 @@ void PlayerListModel::setVolume(const QString &playerId, int volumeLevel)
     QJsonObject args;
     args.insert(QStringLiteral("player_id"), targetId);
     args.insert(QStringLiteral("volume_level"), qBound(0, volumeLevel, 100));
-    m_client->sendCommand(QStringLiteral("players/cmd/volume_set"), args,
-                          [this](const QJsonValue &, const QString &err) {
-        if (!err.isEmpty()) {
-            emit commandError(err);
+    QPointer<PlayerListModel> guard(this);
+    m_client->sendCommand(QStringLiteral("players/cmd/volume_set"), args, this,
+                          [guard](const QJsonValue &, const QString &err) {
+        if (guard && !err.isEmpty()) {
+            emit guard->commandError(err);
         }
     });
 }
@@ -607,10 +641,11 @@ void PlayerListModel::toggleMute(const QString &playerId)
     QJsonObject args;
     args.insert(QStringLiteral("player_id"), targetId);
     args.insert(QStringLiteral("muted"), !p->volumeMuted);
-    m_client->sendCommand(QStringLiteral("players/cmd/volume_mute"), args,
-                          [this](const QJsonValue &, const QString &err) {
-        if (!err.isEmpty()) {
-            emit commandError(err);
+    QPointer<PlayerListModel> guard(this);
+    m_client->sendCommand(QStringLiteral("players/cmd/volume_mute"), args, this,
+                          [guard](const QJsonValue &, const QString &err) {
+        if (guard && !err.isEmpty()) {
+            emit guard->commandError(err);
         }
     });
 }
@@ -628,10 +663,11 @@ void PlayerListModel::togglePower(const QString &playerId)
     QJsonObject args;
     args.insert(QStringLiteral("player_id"), targetId);
     args.insert(QStringLiteral("powered"), !p->powered);
-    m_client->sendCommand(QStringLiteral("players/cmd/power"), args,
-                          [this](const QJsonValue &, const QString &err) {
-        if (!err.isEmpty()) {
-            emit commandError(err);
+    QPointer<PlayerListModel> guard(this);
+    m_client->sendCommand(QStringLiteral("players/cmd/power"), args, this,
+                          [guard](const QJsonValue &, const QString &err) {
+        if (guard && !err.isEmpty()) {
+            emit guard->commandError(err);
         }
     });
 }
@@ -650,10 +686,11 @@ void PlayerListModel::toggleShuffle(const QString &playerId)
     QJsonObject args;
     args.insert(QStringLiteral("queue_id"), qid);
     args.insert(QStringLiteral("shuffle_enabled"), !current);
-    m_client->sendCommand(QStringLiteral("player_queues/shuffle"), args,
-                          [this](const QJsonValue &, const QString &err) {
-        if (!err.isEmpty()) {
-            emit commandError(err);
+    QPointer<PlayerListModel> guard(this);
+    m_client->sendCommand(QStringLiteral("player_queues/shuffle"), args, this,
+                          [guard](const QJsonValue &, const QString &err) {
+        if (guard && !err.isEmpty()) {
+            emit guard->commandError(err);
         }
     });
 }
@@ -678,10 +715,11 @@ void PlayerListModel::cycleRepeat(const QString &playerId)
     QJsonObject args;
     args.insert(QStringLiteral("queue_id"), qid);
     args.insert(QStringLiteral("repeat_mode"), nextMode);
-    m_client->sendCommand(QStringLiteral("player_queues/repeat"), args,
-                          [this](const QJsonValue &, const QString &err) {
-        if (!err.isEmpty()) {
-            emit commandError(err);
+    QPointer<PlayerListModel> guard(this);
+    m_client->sendCommand(QStringLiteral("player_queues/repeat"), args, this,
+                          [guard](const QJsonValue &, const QString &err) {
+        if (guard && !err.isEmpty()) {
+            emit guard->commandError(err);
         }
     });
 }
@@ -701,10 +739,11 @@ void PlayerListModel::setGroupMembers(const QString &targetPlayerId,
     if (!removeIds.isEmpty()) {
         args.insert(QStringLiteral("player_ids_to_remove"), QJsonArray::fromStringList(removeIds));
     }
-    m_client->sendCommand(QStringLiteral("players/cmd/set_members"), args,
-                          [this](const QJsonValue &, const QString &err) {
-        if (!err.isEmpty()) {
-            emit commandError(err);
+    QPointer<PlayerListModel> guard(this);
+    m_client->sendCommand(QStringLiteral("players/cmd/set_members"), args, this,
+                          [guard](const QJsonValue &, const QString &err) {
+        if (guard && !err.isEmpty()) {
+            emit guard->commandError(err);
         }
     });
 }
@@ -720,7 +759,7 @@ void PlayerListModel::playMedia(const QVariant &mediaUriOrList,
     }
     const QString qid = queueIdOverride.isEmpty() ? activeQueueId() : queueIdOverride;
     if (qid.isEmpty()) {
-        emit commandError(QStringLiteral("No active player selected"));
+        emit commandError(tr("No active player selected"));
         return;
     }
 
@@ -747,10 +786,11 @@ void PlayerListModel::playMedia(const QVariant &mediaUriOrList,
         args.insert(QStringLiteral("start_item"), startItem);
     }
 
-    m_client->sendCommand(QStringLiteral("player_queues/play_media"), args,
-                          [this](const QJsonValue &, const QString &err) {
-        if (!err.isEmpty()) {
-            emit commandError(err);
+    QPointer<PlayerListModel> guard(this);
+    m_client->sendCommand(QStringLiteral("player_queues/play_media"), args, this,
+                          [guard](const QJsonValue &, const QString &err) {
+        if (guard && !err.isEmpty()) {
+            emit guard->commandError(err);
         }
     });
 }
@@ -767,10 +807,11 @@ void PlayerListModel::playQueueIndex(int indexOrZeroBased, const QString &queueI
     QJsonObject args;
     args.insert(QStringLiteral("queue_id"), qid);
     args.insert(QStringLiteral("index"), indexOrZeroBased);
-    m_client->sendCommand(QStringLiteral("player_queues/play_index"), args,
-                          [this](const QJsonValue &, const QString &err) {
-        if (!err.isEmpty()) {
-            emit commandError(err);
+    QPointer<PlayerListModel> guard(this);
+    m_client->sendCommand(QStringLiteral("player_queues/play_index"), args, this,
+                          [guard](const QJsonValue &, const QString &err) {
+        if (guard && !err.isEmpty()) {
+            emit guard->commandError(err);
         }
     });
 }
@@ -786,10 +827,11 @@ void PlayerListModel::clearQueue(const QString &queueIdOverride)
     }
     QJsonObject args;
     args.insert(QStringLiteral("queue_id"), qid);
-    m_client->sendCommand(QStringLiteral("player_queues/clear"), args,
-                          [this](const QJsonValue &, const QString &err) {
-        if (!err.isEmpty()) {
-            emit commandError(err);
+    QPointer<PlayerListModel> guard(this);
+    m_client->sendCommand(QStringLiteral("player_queues/clear"), args, this,
+                          [guard](const QJsonValue &, const QString &err) {
+        if (guard && !err.isEmpty()) {
+            emit guard->commandError(err);
         }
     });
 }
@@ -806,10 +848,11 @@ void PlayerListModel::deleteQueueItem(const QString &queueItemId, const QString 
     QJsonObject args;
     args.insert(QStringLiteral("queue_id"), qid);
     args.insert(QStringLiteral("item_id_or_index"), queueItemId);
-    m_client->sendCommand(QStringLiteral("player_queues/delete_item"), args,
-                          [this](const QJsonValue &, const QString &err) {
-        if (!err.isEmpty()) {
-            emit commandError(err);
+    QPointer<PlayerListModel> guard(this);
+    m_client->sendCommand(QStringLiteral("player_queues/delete_item"), args, this,
+                          [guard](const QJsonValue &, const QString &err) {
+        if (guard && !err.isEmpty()) {
+            emit guard->commandError(err);
         }
     });
 }
@@ -827,10 +870,11 @@ void PlayerListModel::moveQueueItem(const QString &queueItemId, int posShift, co
     args.insert(QStringLiteral("queue_id"), qid);
     args.insert(QStringLiteral("queue_item_id"), queueItemId);
     args.insert(QStringLiteral("pos_shift"), posShift);
-    m_client->sendCommand(QStringLiteral("player_queues/move_item"), args,
-                          [this](const QJsonValue &, const QString &err) {
-        if (!err.isEmpty()) {
-            emit commandError(err);
+    QPointer<PlayerListModel> guard(this);
+    m_client->sendCommand(QStringLiteral("player_queues/move_item"), args, this,
+                          [guard](const QJsonValue &, const QString &err) {
+        if (guard && !err.isEmpty()) {
+            emit guard->commandError(err);
         }
     });
 }
@@ -849,12 +893,39 @@ void PlayerListModel::onPlayerUpdated(const QJsonObject &obj)
     const QString prevQueue = activeQueueId();
     const int idx = findPlayerIndex(p.playerId);
     if (idx >= 0) {
+        const bool orderAffected = (m_players[idx].available != p.available
+                                    || m_players[idx].name != p.name);
         m_players[idx] = p;
-        emit dataChanged(index(idx), index(idx));
+        if (orderAffected && m_players.size() > 1) {
+            int newPos = 0;
+            for (int i = 0; i < m_players.size(); ++i) {
+                if (i == idx) {
+                    continue;
+                }
+                if (playerSortLess(m_players.at(i), p)) {
+                    ++newPos;
+                }
+            }
+            if (newPos != idx) {
+                const int destRow = (newPos > idx) ? (newPos + 1) : newPos;
+                beginMoveRows(QModelIndex(), idx, idx, QModelIndex(), destRow);
+                const PlayerInfo moved = m_players.takeAt(idx);
+                m_players.insert(newPos, moved);
+                endMoveRows();
+                emit dataChanged(index(newPos), index(newPos));
+            } else {
+                emit dataChanged(index(idx), index(idx));
+            }
+        } else {
+            emit dataChanged(index(idx), index(idx));
+        }
     } else {
-        const int row = m_players.size();
-        beginInsertRows(QModelIndex(), row, row);
-        m_players.append(p);
+        int insertPos = 0;
+        while (insertPos < m_players.size() && playerSortLess(m_players.at(insertPos), p)) {
+            ++insertPos;
+        }
+        beginInsertRows(QModelIndex(), insertPos, insertPos);
+        m_players.insert(insertPos, p);
         endInsertRows();
     }
     ensureActiveSelection();
@@ -990,11 +1061,68 @@ void PlayerListModel::emitActiveStateChanges(const QString &previousQueueId)
     const double baseElapsed = q ? q->elapsedTime : (p ? p->elapsedTime : 0.0);
     updateElapsedBase(activeQueueId(), baseElapsed, activePlaybackState());
 
-    emit activePlayerChanged();
-    emit activeMediaChanged();
+    ActiveStateSnapshot next;
+    next.playerId = activePlayerId();
+    next.queueId = activeQueueId();
+    next.playerName = activePlayerName();
+    next.hasActivePlayer = hasActivePlayer();
+    next.volume = activeVolume();
+    next.muted = activeMuted();
+    next.isGroup = activeIsGroup();
+
+    next.hasActiveMedia = hasActiveMedia();
+    next.playbackState = activePlaybackState();
+    next.title = activeTitle();
+    next.artist = activeArtist();
+    next.album = activeAlbum();
+    next.artworkKey = activeArtworkKey();
+    next.duration = activeDuration();
+    next.shuffle = activeShuffle();
+    next.repeatMode = activeRepeatMode();
+    next.audioBadge = activeAudioBadge();
+    next.itemUri = activeItemUri();
+    next.mediaType = activeMediaType();
+    next.itemId = activeItemId();
+    next.provider = activeProvider();
+    next.queueCount = activeQueueCount();
+    next.queueIndex = activeQueueIndex();
+
+    const bool playerChanged = (next.playerId != m_lastSnapshot.playerId
+                                || next.queueId != m_lastSnapshot.queueId
+                                || next.playerName != m_lastSnapshot.playerName
+                                || next.hasActivePlayer != m_lastSnapshot.hasActivePlayer
+                                || next.volume != m_lastSnapshot.volume
+                                || next.muted != m_lastSnapshot.muted
+                                || next.isGroup != m_lastSnapshot.isGroup);
+
+    const bool mediaChanged = (next.hasActiveMedia != m_lastSnapshot.hasActiveMedia
+                               || next.playbackState != m_lastSnapshot.playbackState
+                               || next.title != m_lastSnapshot.title
+                               || next.artist != m_lastSnapshot.artist
+                               || next.album != m_lastSnapshot.album
+                               || next.artworkKey != m_lastSnapshot.artworkKey
+                               || !qFuzzyCompare(1.0 + next.duration, 1.0 + m_lastSnapshot.duration)
+                               || next.shuffle != m_lastSnapshot.shuffle
+                               || next.repeatMode != m_lastSnapshot.repeatMode
+                               || next.audioBadge != m_lastSnapshot.audioBadge
+                               || next.itemUri != m_lastSnapshot.itemUri
+                               || next.mediaType != m_lastSnapshot.mediaType
+                               || next.itemId != m_lastSnapshot.itemId
+                               || next.provider != m_lastSnapshot.provider
+                               || next.queueCount != m_lastSnapshot.queueCount
+                               || next.queueIndex != m_lastSnapshot.queueIndex);
+
+    m_lastSnapshot = next;
+
+    if (playerChanged) {
+        emit activePlayerChanged();
+    }
+    if (mediaChanged) {
+        emit activeMediaChanged();
+    }
     emit activeProgressChanged();
 
-    const QString curQueue = activeQueueId();
+    const QString curQueue = next.queueId;
     if (curQueue != previousQueueId || curQueue != m_lastEmittedQueueId) {
         m_lastEmittedQueueId = curQueue;
         emit activeQueueIdChanged(curQueue);
@@ -1012,9 +1140,10 @@ void PlayerListModel::sendSimpleQueueCmd(const QString &cmd, const QString &play
     }
     QJsonObject args;
     args.insert(QStringLiteral("queue_id"), qid);
-    m_client->sendCommand(cmd, args, [this](const QJsonValue &, const QString &err) {
-        if (!err.isEmpty()) {
-            emit commandError(err);
+    QPointer<PlayerListModel> guard(this);
+    m_client->sendCommand(cmd, args, this, [guard](const QJsonValue &, const QString &err) {
+        if (guard && !err.isEmpty()) {
+            emit guard->commandError(err);
         }
     });
 }
@@ -1030,9 +1159,10 @@ void PlayerListModel::sendSimplePlayerCmd(const QString &cmd, const QString &pla
     }
     QJsonObject args;
     args.insert(QStringLiteral("player_id"), leaderId);
-    m_client->sendCommand(cmd, args, [this](const QJsonValue &, const QString &err) {
-        if (!err.isEmpty()) {
-            emit commandError(err);
+    QPointer<PlayerListModel> guard(this);
+    m_client->sendCommand(cmd, args, this, [guard](const QJsonValue &, const QString &err) {
+        if (guard && !err.isEmpty()) {
+            emit guard->commandError(err);
         }
     });
 }
