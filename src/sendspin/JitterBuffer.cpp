@@ -3,12 +3,25 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace ma {
 
 namespace {
 constexpr int64_t kSlipThresholdUs = 15000;     // 15 ms
 constexpr int64_t kHardResyncThresholdUs = 50000; // 50 ms
+
+int64_t safeMulDivFrames(int64_t absUs, int sampleRate)
+{
+    if (absUs <= 0 || sampleRate <= 0) {
+        return 0;
+    }
+    const int64_t maxBeforeOverflow = std::numeric_limits<int64_t>::max() / sampleRate;
+    if (absUs > maxBeforeOverflow) {
+        return (absUs / 1000000LL) * sampleRate;
+    }
+    return (absUs * sampleRate) / 1000000LL;
+}
 } // namespace
 
 JitterBuffer::JitterBuffer()
@@ -19,10 +32,12 @@ JitterBuffer::JitterBuffer()
 
 void JitterBuffer::setFormat(int sampleRate, int channels, int bytesPerSample)
 {
-    m_sampleRate.store(std::max(8000, sampleRate), std::memory_order_relaxed);
-    m_channels.store(std::max(1, channels), std::memory_order_relaxed);
-    const int frameBytes = std::max(1, channels) * std::max(1, bytesPerSample);
-    m_bytesPerFrame.store(frameBytes, std::memory_order_release);
+    const int safeSr = std::max(8000, std::min(384000, sampleRate));
+    const int safeCh = std::max(1, std::min(8, channels));
+    const int safeBps = std::max(1, std::min(4, bytesPerSample));
+    m_sampleRate.store(safeSr, std::memory_order_relaxed);
+    m_channels.store(safeCh, std::memory_order_relaxed);
+    m_bytesPerFrame.store(safeCh * safeBps, std::memory_order_release);
 }
 
 int JitterBuffer::sampleRate() const
@@ -47,6 +62,9 @@ size_t JitterBuffer::push(const uint8_t *pcmData, size_t byteCount, int64_t targ
     }
 
     const int bpf = m_bytesPerFrame.load(std::memory_order_acquire);
+    if (bpf <= 0) {
+        return 0;
+    }
     const uint64_t r = m_readPos.load(std::memory_order_acquire);
     const uint64_t w = m_writePos.load(std::memory_order_relaxed);
     const size_t used = static_cast<size_t>(w - r);
@@ -116,6 +134,10 @@ size_t JitterBuffer::pull(uint8_t *outBuffer,
 
     const int bpf = m_bytesPerFrame.load(std::memory_order_acquire);
     const int sr = m_sampleRate.load(std::memory_order_relaxed);
+    if (bpf <= 0 || sr <= 0) {
+        std::memset(outBuffer, 0, maxBytes);
+        return maxBytes;
+    }
     const size_t alignedMax = (maxBytes / static_cast<size_t>(bpf)) * static_cast<size_t>(bpf);
     if (alignedMax == 0) {
         std::memset(outBuffer, 0, maxBytes);
@@ -158,19 +180,41 @@ size_t JitterBuffer::pull(uint8_t *outBuffer,
     if (m_hasAnchor) {
         const int64_t deltaBytes = static_cast<int64_t>(r) - m_lastAnchorByte;
         const int64_t deltaFrames = deltaBytes / bpf;
-        const int64_t deltaUs = (deltaFrames * 1000000LL) / sr;
-        expectedSampleTimeUs = m_lastAnchorTimeUs + deltaUs;
+        const int64_t maxFrames = std::numeric_limits<int64_t>::max() / 1000000LL;
+        int64_t deltaUs = 0;
+        if (deltaFrames > maxFrames) {
+            deltaUs = (deltaFrames / sr) * 1000000LL;
+        } else if (deltaFrames < -maxFrames) {
+            deltaUs = (deltaFrames / sr) * 1000000LL;
+        } else {
+            deltaUs = (deltaFrames * 1000000LL) / sr;
+        }
+        if (deltaUs > 0 && m_lastAnchorTimeUs > std::numeric_limits<int64_t>::max() - deltaUs) {
+            expectedSampleTimeUs = std::numeric_limits<int64_t>::max();
+        } else if (deltaUs < 0 && m_lastAnchorTimeUs < std::numeric_limits<int64_t>::min() - deltaUs) {
+            expectedSampleTimeUs = std::numeric_limits<int64_t>::min();
+        } else {
+            expectedSampleTimeUs = m_lastAnchorTimeUs + deltaUs;
+        }
     }
 
     // Positive drift means audio at `r` is scheduled in the FUTURE (we are ahead / early).
     // Negative drift means audio at `r` is scheduled in the PAST (we are behind / late).
-    int64_t driftUs = expectedSampleTimeUs - effectivePlayTimeUs;
+    int64_t driftUs = 0;
+    if (expectedSampleTimeUs >= 0 && effectivePlayTimeUs < expectedSampleTimeUs - std::numeric_limits<int64_t>::max()) {
+        driftUs = std::numeric_limits<int64_t>::max();
+    } else if (expectedSampleTimeUs < 0 && effectivePlayTimeUs > expectedSampleTimeUs - std::numeric_limits<int64_t>::min()) {
+        driftUs = std::numeric_limits<int64_t>::min();
+    } else {
+        driftUs = expectedSampleTimeUs - effectivePlayTimeUs;
+    }
     m_lastDriftUs.store(driftUs, std::memory_order_relaxed);
 
     if (!m_playing) {
         if (driftUs > 0) {
             // Wait for playout start time by outputting silence (partial if within this buffer).
-            const int64_t waitFrames = (driftUs * sr) / 1000000LL;
+            const int64_t maxWaitFrames = static_cast<int64_t>(alignedMax / static_cast<size_t>(bpf));
+            const int64_t waitFrames = std::min(safeMulDivFrames(driftUs, sr), maxWaitFrames);
             const size_t waitBytes = static_cast<size_t>(waitFrames) * static_cast<size_t>(bpf);
             if (waitBytes >= alignedMax) {
                 std::memset(outBuffer, 0, alignedMax);
@@ -192,13 +236,18 @@ size_t JitterBuffer::pull(uint8_t *outBuffer,
     }
 
     // Hard resync if drift exceeds 50 ms.
-    if (std::abs(driftUs) > kHardResyncThresholdUs && m_hasAnchor) {
+    const bool driftTooLarge = (driftUs == std::numeric_limits<int64_t>::min())
+                               || (std::abs(driftUs) > kHardResyncThresholdUs);
+    if (driftTooLarge && m_hasAnchor) {
         m_hardResyncs.fetch_add(1, std::memory_order_relaxed);
         if (driftUs < -kHardResyncThresholdUs) {
             // Behind: skip forward in ring to catch up.
-            const int64_t skipFrames = ((-driftUs) * sr) / 1000000LL;
-            size_t skipBytes = static_cast<size_t>(skipFrames) * static_cast<size_t>(bpf);
-            skipBytes = std::min(skipBytes, (avail / static_cast<size_t>(bpf)) * static_cast<size_t>(bpf));
+            const int64_t absDrift = (driftUs == std::numeric_limits<int64_t>::min())
+                                         ? std::numeric_limits<int64_t>::max()
+                                         : -driftUs;
+            const int64_t availFrames = static_cast<int64_t>(avail / static_cast<size_t>(bpf));
+            const int64_t skipFrames = std::min(safeMulDivFrames(absDrift, sr), availFrames);
+            const size_t skipBytes = static_cast<size_t>(skipFrames) * static_cast<size_t>(bpf);
             if (skipBytes > 0) {
                 advanceRing(skipBytes);
                 r = m_readPos.load(std::memory_order_relaxed);

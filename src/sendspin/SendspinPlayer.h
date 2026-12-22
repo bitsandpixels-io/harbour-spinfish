@@ -5,7 +5,6 @@
 #include "sendspin/ISendspinTransport.h"
 #include "sendspin/JitterBuffer.h"
 
-#include <QMutex>
 #include <QObject>
 #include <QString>
 #include <QThread>
@@ -14,8 +13,6 @@
 
 #include <atomic>
 #include <memory>
-
-class QNetworkConfigurationManager;
 
 namespace ma {
 
@@ -35,6 +32,7 @@ class SendspinDecoderWorker : public QObject
 public:
     SendspinDecoderWorker(JitterBuffer *jitter,
                           const ClockSyncFilter *clock,
+                          std::atomic<int> *inFlightFrames,
                           QObject *parent = nullptr);
 
 public slots:
@@ -56,6 +54,7 @@ signals:
 private:
     JitterBuffer *m_jitter = nullptr;
     const ClockSyncFilter *m_clock = nullptr;
+    std::atomic<int> *m_inFlightFrames = nullptr;
     AudioDecoder m_decoder;
 };
 
@@ -77,8 +76,12 @@ class SendspinPlayer : public QObject
     Q_PROPERTY(int bufferMs READ bufferMs NOTIFY telemetryChanged)
     Q_PROPERTY(int btSyncOffsetMs READ btSyncOffsetMs NOTIFY btSyncOffsetChanged)
     Q_PROPERTY(bool btAudioActive READ btAudioActive NOTIFY btSyncOffsetChanged)
+    Q_PROPERTY(QString localPublicKeyBase64 READ localPublicKeyBase64 NOTIFY directKeysChanged)
+    Q_PROPERTY(bool hasDirectPairing READ hasDirectPairing NOTIFY directKeysChanged)
 
 public:
+    static constexpr int kMaxDecoderQueueDepth = 64;
+
     explicit SendspinPlayer(SettingsStore *settings,
                             SecretStore *secrets = nullptr,
                             QObject *parent = nullptr);
@@ -98,15 +101,20 @@ public:
     int bufferMs() const;
     int btSyncOffsetMs() const;
     bool btAudioActive() const;
+    QString localPublicKeyBase64() const;
+    bool hasDirectPairing() const;
 
     void setServerEndpoint(const QUrl &maBaseUrl, const QString &authToken);
     void disconnectSession();
     void setBluetoothAudioActive(bool active, int syncOffsetMs);
     void setBluetoothSyncOffsetMs(int syncOffsetMs);
+    void updateBufferTargetMs(int bufferMs);
 
     Q_INVOKABLE void reconnect();
     Q_INVOKABLE void sendControllerCommand(const QString &command);
     Q_INVOKABLE bool generateAndSaveDirectKeys();
+    Q_INVOKABLE bool importDirectPeerPairing(const QString &remotePubBase64,
+                                             const QString &pskBase64 = QString());
 
     // Exposed for unit testing binary frame header parsing.
     static bool parseAudioBinaryFrame(const QByteArray &frame,
@@ -122,6 +130,8 @@ signals:
     void volumeChanged();
     void telemetryChanged();
     void btSyncOffsetChanged();
+    void directKeysChanged();
+    void directKeysSaved(bool ok, const QString &error);
     void artworkFrameReceived(const QByteArray &imageData, int channel);
     void interruptedBySystem();
     void errorOccurred(const QString &error);
@@ -130,18 +140,22 @@ signals:
                                  const QString &subjectInfo,
                                  const QString &errorSummary);
 
+public slots:
+    void onOnlineStateChanged(bool isOnline);
+
 private slots:
     void onTransportConnected();
     void onTransportDisconnected(const QString &reason);
     void onTransportText(const QString &json);
     void onTransportBinary(const QByteArray &data);
     void onTransportError(const QString &error);
-    void onOnlineStateChanged(bool isOnline);
     void onClockTimer();
     void onStateTimer();
     void onSystemAudioInterrupted();
 
 private:
+    void loadDirectCredentialsAndConnect(const QUrl &url, quint64 connGen);
+    void refreshDirectKeySummary();
     void sendJson(const QJsonObject &obj);
     void sendClientHello();
     void sendClientTime();
@@ -159,10 +173,10 @@ private:
     SettingsStore *m_settings = nullptr;
     SecretStore *m_secrets = nullptr;
     std::unique_ptr<SendspinWsTransport> m_transport;
-    std::unique_ptr<QNetworkConfigurationManager> m_netConfig;
 
     ClockSyncFilter m_clockSync;
     JitterBuffer m_jitterBuffer;
+    std::atomic<int> m_inFlightDecoderFrames{0};
 
     QThread m_decoderThread;
     QThread m_audioThread;
@@ -172,11 +186,15 @@ private:
     QUrl m_maBaseUrl;
     QString m_authToken;
     bool m_enabled = true;
+    bool m_shouldBeConnected = false;
     bool m_connected = false;
     bool m_playing = false;
     bool m_streamActive = false;
+    quint64 m_connectGeneration = 0;
     QString m_statusText;
     QString m_activeCodecBadge;
+    QString m_localPublicKeyBase64;
+    bool m_hasDirectPairing = false;
 
     int m_volume = 100;
     bool m_muted = false;

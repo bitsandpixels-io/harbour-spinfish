@@ -1,5 +1,8 @@
 #include "sendspin/ClockSyncFilter.h"
 
+#include <QReadLocker>
+#include <QWriteLocker>
+
 #include <algorithm>
 #include <cmath>
 
@@ -17,6 +20,7 @@ ClockSyncFilter::ClockSyncFilter()
 
 void ClockSyncFilter::reset()
 {
+    QWriteLocker locker(&m_lock);
     m_rttWindow.clear();
     m_points.clear();
     m_originLocalUs = 0;
@@ -36,6 +40,7 @@ bool ClockSyncFilter::addSample(int64_t t1LocalUs,
                                 int64_t t3ServerUs,
                                 int64_t t4LocalUs)
 {
+    QWriteLocker locker(&m_lock);
     const int64_t rtt = (t4LocalUs - t1LocalUs) - (t3ServerUs - t2ServerUs);
     if (rtt < 0) {
         return false;
@@ -81,21 +86,25 @@ bool ClockSyncFilter::addSample(int64_t t1LocalUs,
 
 bool ClockSyncFilter::isSynchronized() const
 {
+    QReadLocker locker(&m_lock);
     return m_acceptedCount > 0;
 }
 
 int ClockSyncFilter::sampleCount() const
 {
+    QReadLocker locker(&m_lock);
     return m_acceptedCount;
 }
 
 int64_t ClockSyncFilter::lastRttUs() const
 {
+    QReadLocker locker(&m_lock);
     return m_lastRttUs;
 }
 
 int64_t ClockSyncFilter::offsetUs() const
 {
+    QReadLocker locker(&m_lock);
     if (m_acceptedCount == 0) {
         return 0;
     }
@@ -105,11 +114,13 @@ int64_t ClockSyncFilter::offsetUs() const
 
 double ClockSyncFilter::driftPpm() const
 {
+    QReadLocker locker(&m_lock);
     return m_slopeUsPerSec;
 }
 
 int64_t ClockSyncFilter::serverToLocalUs(int64_t serverTsUs) const
 {
+    QReadLocker locker(&m_lock);
     if (m_acceptedCount == 0) {
         return serverTsUs;
     }
@@ -123,6 +134,7 @@ int64_t ClockSyncFilter::serverToLocalUs(int64_t serverTsUs) const
 
 int64_t ClockSyncFilter::localToServerUs(int64_t localTsUs) const
 {
+    QReadLocker locker(&m_lock);
     if (m_acceptedCount == 0) {
         return localTsUs;
     }

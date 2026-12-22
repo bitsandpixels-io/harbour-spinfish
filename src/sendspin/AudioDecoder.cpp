@@ -4,16 +4,25 @@
 #define DR_FLAC_NO_STDIO
 #include "dr_flac.h"
 
+#include <QCoreApplication>
+#include <QtEndian>
 #include <opus.h>
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace ma {
 
 namespace {
 constexpr int kMaxOpusFrameSamples = 5760; // 120 ms @ 48 kHz
+constexpr size_t kFlacReadFrames = 4096;
+
+bool isValidBitDepth(int bits)
+{
+    return bits == 16 || bits == 24 || bits == 32;
+}
 } // namespace
 
 AudioDecoder::AudioDecoder() = default;
@@ -30,6 +39,10 @@ void AudioDecoder::reset()
         m_opus = nullptr;
     }
     m_flacHeader.clear();
+    m_flacCombinedScratch.clear();
+    m_chunkScratch.clear();
+    m_s32Scratch.clear();
+    m_s16Scratch.clear();
     m_codec = Codec::None;
 }
 
@@ -53,8 +66,8 @@ QByteArray AudioDecoder::buildFlacStreamInfoHeader(int sampleRate, int channels,
     hdr[11] = static_cast<char>(0xFF);
 
     // bytes 18..25: sampleRate (20b) | channels-1 (3b) | bps-1 (5b) | totalSamples (36b)
-    const uint32_t sr = static_cast<uint32_t>(std::max(8000, sampleRate)) & 0xFFFFFU;
-    const uint32_t chMinus1 = static_cast<uint32_t>(std::max(1, std::min(8, channels)) - 1) & 0x7U;
+    const uint32_t sr = static_cast<uint32_t>(std::max(kMinSampleRate, std::min(kMaxSampleRate, sampleRate))) & 0xFFFFFU;
+    const uint32_t chMinus1 = static_cast<uint32_t>(std::max(kMinChannels, std::min(kMaxChannels, channels)) - 1) & 0x7U;
     const uint32_t bpsMinus1 = static_cast<uint32_t>(std::max(4, std::min(32, bitDepth)) - 1) & 0x1FU;
 
     hdr[18] = static_cast<char>((sr >> 12) & 0xFF);
@@ -74,10 +87,35 @@ bool AudioDecoder::configure(const QString &codecName,
 {
     reset();
 
-    m_sampleRate = sampleRate > 0 ? sampleRate : 48000;
-    m_channels = channels > 0 ? channels : 2;
-    m_inputBitDepth = inputBitDepth > 0 ? inputBitDepth : 16;
-    m_outputBitDepth = (targetOutputBits == 32) ? 32 : 16;
+    if (sampleRate < kMinSampleRate || sampleRate > kMaxSampleRate) {
+        if (errorOut) {
+            *errorOut = QCoreApplication::translate("ma::AudioDecoder", "Unsupported sample rate: %1").arg(sampleRate);
+        }
+        return false;
+    }
+    if (channels < kMinChannels || channels > kMaxChannels) {
+        if (errorOut) {
+            *errorOut = QCoreApplication::translate("ma::AudioDecoder", "Unsupported channel count: %1").arg(channels);
+        }
+        return false;
+    }
+    if (!isValidBitDepth(inputBitDepth)) {
+        if (errorOut) {
+            *errorOut = QCoreApplication::translate("ma::AudioDecoder", "Unsupported input bit depth: %1").arg(inputBitDepth);
+        }
+        return false;
+    }
+    if (targetOutputBits != 16 && targetOutputBits != 32) {
+        if (errorOut) {
+            *errorOut = QCoreApplication::translate("ma::AudioDecoder", "Unsupported output bit depth: %1").arg(targetOutputBits);
+        }
+        return false;
+    }
+
+    m_sampleRate = sampleRate;
+    m_channels = channels;
+    m_inputBitDepth = inputBitDepth;
+    m_outputBitDepth = targetOutputBits;
 
     const QString lc = codecName.trimmed().toLower();
     if (lc == QLatin1String("flac")) {
@@ -102,7 +140,7 @@ bool AudioDecoder::configure(const QString &codecName,
         m_opus = opus_decoder_create(m_sampleRate, m_channels, &opusErr);
         if (!m_opus || opusErr != OPUS_OK) {
             if (errorOut) {
-                *errorOut = QStringLiteral("Failed to create Opus decoder (%1)").arg(opusErr);
+                *errorOut = QCoreApplication::translate("ma::AudioDecoder", "Failed to create Opus decoder (%1)").arg(opusErr);
             }
             reset();
             return false;
@@ -116,7 +154,7 @@ bool AudioDecoder::configure(const QString &codecName,
     }
 
     if (errorOut) {
-        *errorOut = QStringLiteral("Unsupported Sendspin codec '%1'").arg(codecName);
+        *errorOut = QCoreApplication::translate("ma::AudioDecoder", "Unsupported Sendspin codec '%1'").arg(codecName);
     }
     return false;
 }
@@ -136,10 +174,10 @@ bool AudioDecoder::decodeChunk(const QByteArray &payload,
     case Codec::Opus:
         return decodeOpusChunk(payload, pcmOut, errorOut);
     case Codec::Pcm:
-        return decodePcmChunk(payload, pcmOut);
+        return decodePcmChunk(payload, pcmOut, errorOut);
     case Codec::None:
         if (errorOut) {
-            *errorOut = QStringLiteral("Decoder not configured");
+            *errorOut = QCoreApplication::translate("ma::AudioDecoder", "Decoder not configured");
         }
         return false;
     }
@@ -150,42 +188,64 @@ bool AudioDecoder::decodeFlacChunk(const QByteArray &payload,
                                    QByteArray &pcmOut,
                                    QString *errorOut)
 {
-    QByteArray combined;
-    if (payload.startsWith("fLaC")) {
-        combined = payload;
-    } else {
-        combined.reserve(m_flacHeader.size() + payload.size());
-        combined.append(m_flacHeader);
-        combined.append(payload);
+    const char *srcPtr = payload.constData();
+    size_t srcSize = static_cast<size_t>(payload.size());
+    if (!payload.startsWith("fLaC")) {
+        m_flacCombinedScratch.resize(0);
+        m_flacCombinedScratch.reserve(m_flacHeader.size() + payload.size());
+        m_flacCombinedScratch.append(m_flacHeader);
+        m_flacCombinedScratch.append(payload);
+        srcPtr = m_flacCombinedScratch.constData();
+        srcSize = static_cast<size_t>(m_flacCombinedScratch.size());
     }
 
-    drflac *flac = drflac_open_memory(combined.constData(), static_cast<size_t>(combined.size()), nullptr);
+    drflac *flac = drflac_open_memory(srcPtr, srcSize, nullptr);
     if (!flac) {
         if (errorOut) {
-            *errorOut = QStringLiteral("dr_flac failed to parse FLAC chunk");
+            *errorOut = QCoreApplication::translate("ma::AudioDecoder", "dr_flac failed to parse FLAC chunk");
         }
         return false;
     }
 
-    const int ch = static_cast<int>(flac->channels > 0 ? flac->channels : static_cast<unsigned>(m_channels));
-    const int bps = static_cast<int>(flac->bitsPerSample > 0 ? flac->bitsPerSample : static_cast<unsigned>(m_inputBitDepth));
-    m_channels = ch;
-    m_inputBitDepth = bps;
+    const int ch = static_cast<int>(flac->channels);
+    if (ch < kMinChannels || ch > kMaxChannels || ch != m_channels) {
+        drflac_close(flac);
+        if (errorOut) {
+            *errorOut = QCoreApplication::translate("ma::AudioDecoder", "FLAC stream channel mismatch (%1 vs %2)")
+                            .arg(ch)
+                            .arg(m_channels);
+        }
+        return false;
+    }
 
-    std::vector<int32_t> s32Buf(static_cast<size_t>(4096) * static_cast<size_t>(ch));
-    QByteArray chunkOut;
+    const size_t neededSamples = kFlacReadFrames * static_cast<size_t>(ch);
+    if (m_s32Scratch.size() < neededSamples) {
+        m_s32Scratch.resize(neededSamples);
+    }
+
     for (;;) {
-        const drflac_uint64 readFrames = drflac_read_pcm_frames_s32(flac, 4096, s32Buf.data());
+        const drflac_uint64 readFrames = drflac_read_pcm_frames_s32(flac, kFlacReadFrames, m_s32Scratch.data());
         if (readFrames == 0) {
             break;
         }
-        convertS32ToOutput(s32Buf.data(),
-                           static_cast<size_t>(readFrames) * static_cast<size_t>(ch),
-                           32, // drflac_read_pcm_frames_s32 always outputs 32-bit MSB-aligned samples
-                           m_outputBitDepth,
-                           chunkOut);
-        pcmOut.append(chunkOut);
-        chunkOut.clear();
+        const size_t totalSamples = static_cast<size_t>(readFrames) * static_cast<size_t>(ch);
+        if (!convertS32ToOutput(m_s32Scratch.data(), totalSamples, 32, m_outputBitDepth, m_chunkScratch)) {
+            drflac_close(flac);
+            pcmOut.clear();
+            if (errorOut) {
+                *errorOut = QCoreApplication::translate("ma::AudioDecoder", "FLAC output buffer overflow");
+            }
+            return false;
+        }
+        if (pcmOut.size() + m_chunkScratch.size() > kMaxDecodedChunkBytes) {
+            drflac_close(flac);
+            pcmOut.clear();
+            if (errorOut) {
+                *errorOut = QCoreApplication::translate("ma::AudioDecoder", "Decoded FLAC chunk exceeds safety limit");
+            }
+            return false;
+        }
+        pcmOut.append(m_chunkScratch);
     }
 
     drflac_close(flac);
@@ -198,35 +258,44 @@ bool AudioDecoder::decodeOpusChunk(const QByteArray &payload,
 {
     if (!m_opus) {
         if (errorOut) {
-            *errorOut = QStringLiteral("Opus decoder not initialized");
+            *errorOut = QCoreApplication::translate("ma::AudioDecoder", "Opus decoder not initialized");
         }
         return false;
     }
 
-    std::vector<opus_int16> decoded(static_cast<size_t>(kMaxOpusFrameSamples) * static_cast<size_t>(m_channels));
+    const size_t needed = static_cast<size_t>(kMaxOpusFrameSamples) * static_cast<size_t>(m_channels);
+    if (m_s16Scratch.size() < needed) {
+        m_s16Scratch.resize(needed);
+    }
     const int frames = opus_decode(
         m_opus,
         reinterpret_cast<const unsigned char *>(payload.constData()),
         static_cast<opus_int32>(payload.size()),
-        decoded.data(),
+        m_s16Scratch.data(),
         kMaxOpusFrameSamples,
         0);
 
     if (frames < 0) {
         if (errorOut) {
-            *errorOut = QStringLiteral("Opus decode error: %1").arg(QString::fromLatin1(opus_strerror(frames)));
+            *errorOut = QCoreApplication::translate("ma::AudioDecoder", "Opus decode error: %1")
+                            .arg(QString::fromLatin1(opus_strerror(frames)));
         }
         return false;
     }
 
-    convertS16ToOutput(decoded.data(),
-                       static_cast<size_t>(frames) * static_cast<size_t>(m_channels),
-                       m_outputBitDepth,
-                       pcmOut);
+    if (!convertS16ToOutput(m_s16Scratch.data(),
+                            static_cast<size_t>(frames) * static_cast<size_t>(m_channels),
+                            m_outputBitDepth,
+                            pcmOut)) {
+        if (errorOut) {
+            *errorOut = QCoreApplication::translate("ma::AudioDecoder", "Opus output buffer overflow");
+        }
+        return false;
+    }
     return true;
 }
 
-bool AudioDecoder::decodePcmChunk(const QByteArray &payload, QByteArray &pcmOut)
+bool AudioDecoder::decodePcmChunk(const QByteArray &payload, QByteArray &pcmOut, QString *errorOut)
 {
     if (m_inputBitDepth == 16) {
         const size_t sampleCount = static_cast<size_t>(payload.size()) / 2U;
@@ -234,75 +303,118 @@ bool AudioDecoder::decodePcmChunk(const QByteArray &payload, QByteArray &pcmOut)
             pcmOut = payload.left(static_cast<int>(sampleCount * 2U));
             return true;
         }
-        convertS16ToOutput(reinterpret_cast<const int16_t *>(payload.constData()),
-                           sampleCount,
-                           m_outputBitDepth,
-                           pcmOut);
+        if (m_s16Scratch.size() < sampleCount) {
+            m_s16Scratch.resize(sampleCount);
+        }
+        const auto *src = reinterpret_cast<const uchar *>(payload.constData());
+        for (size_t i = 0; i < sampleCount; ++i) {
+            m_s16Scratch[i] = qFromLittleEndian<qint16>(src + i * 2U);
+        }
+        if (!convertS16ToOutput(m_s16Scratch.data(), sampleCount, m_outputBitDepth, pcmOut)) {
+            if (errorOut) {
+                *errorOut = QCoreApplication::translate("ma::AudioDecoder", "PCM output buffer overflow");
+            }
+            return false;
+        }
         return true;
     }
 
     if (m_inputBitDepth == 24) {
         const size_t sampleCount = static_cast<size_t>(payload.size()) / 3U;
-        const auto *src = reinterpret_cast<const uint8_t *>(payload.constData());
-        std::vector<int32_t> s32(sampleCount);
-        for (size_t i = 0; i < sampleCount; ++i) {
-            const int32_t b0 = src[i * 3];
-            const int32_t b1 = src[i * 3 + 1];
-            const int32_t b2 = static_cast<int8_t>(src[i * 3 + 2]);
-            s32[i] = (b2 << 24) | (b1 << 16) | (b0 << 8);
+        if (m_s32Scratch.size() < sampleCount) {
+            m_s32Scratch.resize(sampleCount);
         }
-        convertS32ToOutput(s32.data(), sampleCount, 32, m_outputBitDepth, pcmOut);
+        const auto *src = reinterpret_cast<const uint8_t *>(payload.constData());
+        for (size_t i = 0; i < sampleCount; ++i) {
+            const uint32_t b0 = src[i * 3];
+            const uint32_t b1 = src[i * 3 + 1];
+            const uint32_t b2 = src[i * 3 + 2];
+            const uint32_t u = (b2 << 24) | (b1 << 16) | (b0 << 8);
+            m_s32Scratch[i] = static_cast<int32_t>(u);
+        }
+        if (!convertS32ToOutput(m_s32Scratch.data(), sampleCount, 32, m_outputBitDepth, pcmOut)) {
+            if (errorOut) {
+                *errorOut = QCoreApplication::translate("ma::AudioDecoder", "PCM output buffer overflow");
+            }
+            return false;
+        }
         return true;
     }
 
     if (m_inputBitDepth == 32) {
         const size_t sampleCount = static_cast<size_t>(payload.size()) / 4U;
-        convertS32ToOutput(reinterpret_cast<const int32_t *>(payload.constData()),
-                           sampleCount,
-                           32,
-                           m_outputBitDepth,
-                           pcmOut);
+        if (m_s32Scratch.size() < sampleCount) {
+            m_s32Scratch.resize(sampleCount);
+        }
+        const auto *src = reinterpret_cast<const uchar *>(payload.constData());
+        for (size_t i = 0; i < sampleCount; ++i) {
+            m_s32Scratch[i] = qFromLittleEndian<qint32>(src + i * 4U);
+        }
+        if (!convertS32ToOutput(m_s32Scratch.data(), sampleCount, 32, m_outputBitDepth, pcmOut)) {
+            if (errorOut) {
+                *errorOut = QCoreApplication::translate("ma::AudioDecoder", "PCM output buffer overflow");
+            }
+            return false;
+        }
         return true;
     }
 
-    pcmOut = payload;
-    return true;
+    if (errorOut) {
+        *errorOut = QCoreApplication::translate("ma::AudioDecoder", "Unsupported PCM bit depth: %1").arg(m_inputBitDepth);
+    }
+    return false;
 }
 
-void AudioDecoder::convertS32ToOutput(const int32_t *src,
+bool AudioDecoder::convertS32ToOutput(const int32_t *src,
                                       size_t sampleCount,
                                       int sourceBits,
                                       int targetBits,
                                       QByteArray &pcmOut)
 {
     Q_UNUSED(sourceBits)
+    const size_t elemSize = (targetBits == 32) ? sizeof(int32_t) : sizeof(int16_t);
+    if (sampleCount > static_cast<size_t>(std::numeric_limits<int>::max()) / elemSize) {
+        return false;
+    }
     if (targetBits == 32) {
         pcmOut.resize(static_cast<int>(sampleCount * sizeof(int32_t)));
-        std::memcpy(pcmOut.data(), src, sampleCount * sizeof(int32_t));
-        return;
+        auto *dst = reinterpret_cast<uchar *>(pcmOut.data());
+        for (size_t i = 0; i < sampleCount; ++i) {
+            qToLittleEndian<qint32>(src[i], dst + i * 4U);
+        }
+        return true;
     }
     pcmOut.resize(static_cast<int>(sampleCount * sizeof(int16_t)));
-    auto *dst = reinterpret_cast<int16_t *>(pcmOut.data());
+    auto *dst = reinterpret_cast<uchar *>(pcmOut.data());
     for (size_t i = 0; i < sampleCount; ++i) {
-        dst[i] = static_cast<int16_t>(src[i] >> 16);
+        qToLittleEndian<qint16>(static_cast<int16_t>(src[i] >> 16), dst + i * 2U);
     }
+    return true;
 }
 
-void AudioDecoder::convertS16ToOutput(const int16_t *src,
+bool AudioDecoder::convertS16ToOutput(const int16_t *src,
                                       size_t sampleCount,
                                       int targetBits,
                                       QByteArray &pcmOut)
 {
+    const size_t elemSize = (targetBits == 16) ? sizeof(int16_t) : sizeof(int32_t);
+    if (sampleCount > static_cast<size_t>(std::numeric_limits<int>::max()) / elemSize) {
+        return false;
+    }
     if (targetBits == 16) {
         pcmOut.resize(static_cast<int>(sampleCount * sizeof(int16_t)));
-        std::memcpy(pcmOut.data(), src, sampleCount * sizeof(int16_t));
-        return;
+        auto *dst = reinterpret_cast<uchar *>(pcmOut.data());
+        for (size_t i = 0; i < sampleCount; ++i) {
+            qToLittleEndian<qint16>(src[i], dst + i * 2U);
+        }
+        return true;
     }
     pcmOut.resize(static_cast<int>(sampleCount * sizeof(int32_t)));
-    auto *dst = reinterpret_cast<int32_t *>(pcmOut.data());
+    auto *dst = reinterpret_cast<uchar *>(pcmOut.data());
     for (size_t i = 0; i < sampleCount; ++i) {
-        dst[i] = static_cast<int32_t>(src[i]) << 16;
+        qToLittleEndian<qint32>(static_cast<int32_t>(src[i]) << 16, dst + i * 4U);
     }
+    return true;
 }
 
 AudioDecoder::Codec AudioDecoder::codec() const { return m_codec; }

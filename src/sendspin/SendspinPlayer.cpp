@@ -6,11 +6,17 @@
 #include "sendspin/NoiseSession.h"
 #include "sendspin/SendspinWsTransport.h"
 
+#include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QNetworkConfigurationManager>
+#include <QLocale>
+#include <QPointer>
+#include <QSysInfo>
 #include <QtEndian>
+
+#include <openssl/crypto.h>
+#include <openssl/rand.h>
 
 namespace ma {
 
@@ -18,14 +24,33 @@ namespace {
 constexpr quint8 kSendspinMsgPlayerAudio = 4;
 constexpr quint8 kSendspinMsgArtworkMin = 8;
 constexpr quint8 kSendspinMsgArtworkMax = 11;
+
+void cleanseByteArray(QByteArray &buf)
+{
+    if (!buf.isEmpty()) {
+        OPENSSL_cleanse(buf.data(), static_cast<size_t>(buf.size()));
+    }
+    buf.clear();
+}
+
+QString formatSampleRateKhz(int sampleRate)
+{
+    if (sampleRate % 1000 == 0) {
+        return QCoreApplication::translate("ma::SendspinPlayer", "%1kHz").arg(sampleRate / 1000);
+    }
+    return QCoreApplication::translate("ma::SendspinPlayer", "%1kHz")
+        .arg(QLocale().toString(static_cast<double>(sampleRate) / 1000.0, 'f', 1));
+}
 } // namespace
 
 SendspinDecoderWorker::SendspinDecoderWorker(JitterBuffer *jitter,
                                              const ClockSyncFilter *clock,
+                                             std::atomic<int> *inFlightFrames,
                                              QObject *parent)
     : QObject(parent)
     , m_jitter(jitter)
     , m_clock(clock)
+    , m_inFlightFrames(inFlightFrames)
 {
 }
 
@@ -50,6 +75,9 @@ void SendspinDecoderWorker::decodeAndPush(const QByteArray &payload,
                                           qint64 serverTimestampUs,
                                           qint64 extraDelayUs)
 {
+    if (m_inFlightFrames) {
+        m_inFlightFrames->fetch_sub(1, std::memory_order_acq_rel);
+    }
     if (!m_jitter || !m_clock) {
         return;
     }
@@ -90,13 +118,12 @@ SendspinPlayer::SendspinPlayer(SettingsStore *settings,
     , m_settings(settings)
     , m_secrets(secrets)
     , m_transport(new SendspinWsTransport(settings, this))
-    , m_netConfig(new QNetworkConfigurationManager(this))
 {
     m_enabled = m_settings ? m_settings->sendspinEnabled() : true;
     const int bufMs = m_settings ? m_settings->bufferMs() : 250;
     m_totalPlayoutDelayUs.store(static_cast<qint64>(bufMs) * 1000LL, std::memory_order_relaxed);
 
-    m_decoderWorker = new SendspinDecoderWorker(&m_jitterBuffer, &m_clockSync);
+    m_decoderWorker = new SendspinDecoderWorker(&m_jitterBuffer, &m_clockSync, &m_inFlightDecoderFrames);
     m_decoderWorker->moveToThread(&m_decoderThread);
     connect(&m_decoderThread, &QThread::finished, m_decoderWorker, &QObject::deleteLater);
     connect(m_decoderWorker, &SendspinDecoderWorker::decoderError,
@@ -111,6 +138,7 @@ SendspinPlayer::SendspinPlayer(SettingsStore *settings,
     connect(m_audioSink, &AudioOutputSink::audioError,
             this, &SendspinPlayer::errorOccurred);
     m_audioThread.start();
+    QMetaObject::invokeMethod(m_audioSink, "probeCapabilities", Qt::QueuedConnection);
 
     connect(m_transport.get(), &ISendspinTransport::connected,
             this, &SendspinPlayer::onTransportConnected);
@@ -124,8 +152,6 @@ SendspinPlayer::SendspinPlayer(SettingsStore *settings,
             this, &SendspinPlayer::onTransportError);
     connect(m_transport.get(), &ISendspinTransport::tlsCertificateUntrusted,
             this, &SendspinPlayer::tlsCertificateUntrusted);
-    connect(m_netConfig.get(), &QNetworkConfigurationManager::onlineStateChanged,
-            this, &SendspinPlayer::onOnlineStateChanged);
 
     m_clockTimer.setInterval(250);
     connect(&m_clockTimer, &QTimer::timeout, this, &SendspinPlayer::onClockTimer);
@@ -136,6 +162,8 @@ SendspinPlayer::SendspinPlayer(SettingsStore *settings,
     m_reconnectTimer.setSingleShot(true);
     m_reconnectTimer.setInterval(4000);
     connect(&m_reconnectTimer, &QTimer::timeout, this, &SendspinPlayer::reconnect);
+
+    refreshDirectKeySummary();
 }
 
 SendspinPlayer::~SendspinPlayer()
@@ -143,6 +171,8 @@ SendspinPlayer::~SendspinPlayer()
     m_clockTimer.stop();
     m_stateTimer.stop();
     m_reconnectTimer.stop();
+    m_authToken.fill(QChar(0));
+    m_authToken.clear();
     if (m_audioSink) {
         QMetaObject::invokeMethod(m_audioSink, "stopStream", Qt::BlockingQueuedConnection);
     }
@@ -165,8 +195,10 @@ void SendspinPlayer::setEnabled(bool enabled)
     }
     emit enabledChanged();
     if (m_enabled) {
+        m_shouldBeConnected = m_maBaseUrl.isValid();
         reconnect();
     } else {
+        m_shouldBeConnected = false;
         disconnectSession();
     }
 }
@@ -182,28 +214,36 @@ int SendspinPlayer::clockOffsetMs() const { return static_cast<int>(m_clockSync.
 int SendspinPlayer::bufferMs() const { return m_jitterBuffer.bufferedMs(); }
 int SendspinPlayer::btSyncOffsetMs() const { return m_btSyncOffsetMs; }
 bool SendspinPlayer::btAudioActive() const { return m_btActive; }
+QString SendspinPlayer::localPublicKeyBase64() const { return m_localPublicKeyBase64; }
+bool SendspinPlayer::hasDirectPairing() const { return m_hasDirectPairing; }
 
 void SendspinPlayer::setServerEndpoint(const QUrl &maBaseUrl, const QString &authToken)
 {
     m_maBaseUrl = maBaseUrl;
     m_authToken = authToken;
-    if (m_enabled && m_maBaseUrl.isValid()) {
+    m_shouldBeConnected = m_enabled && m_maBaseUrl.isValid();
+    if (m_shouldBeConnected) {
         reconnect();
     }
 }
 
 void SendspinPlayer::disconnectSession()
 {
+    ++m_connectGeneration;
+    m_shouldBeConnected = false;
     m_reconnectTimer.stop();
     m_clockTimer.stop();
     m_stateTimer.stop();
     handleStreamEnd();
+    m_maBaseUrl = QUrl();
+    m_authToken.fill(QChar(0));
+    m_authToken.clear();
     m_transport->disconnectFromEndpoint();
     if (m_connected) {
         m_connected = false;
     }
     setPlaying(false);
-    setStatusText(QStringLiteral("Disconnected"));
+    setStatusText(tr("Disconnected"));
     emit connectionStateChanged();
 }
 
@@ -222,44 +262,165 @@ void SendspinPlayer::setBluetoothSyncOffsetMs(int syncOffsetMs)
     setBluetoothAudioActive(m_btActive, syncOffsetMs);
 }
 
+void SendspinPlayer::updateBufferTargetMs(int bufferMs)
+{
+    const int clamped = qBound(80, bufferMs, 2000);
+    m_totalPlayoutDelayUs.store(static_cast<qint64>(clamped + m_btSyncOffsetMs) * 1000LL,
+                                std::memory_order_relaxed);
+}
+
 void SendspinPlayer::reconnect()
 {
     if (!m_enabled || !m_maBaseUrl.isValid()) {
         return;
     }
+    m_shouldBeConnected = true;
     m_reconnectTimer.stop();
     const QUrl url = buildSendspinUrl();
     if (!url.isValid()) {
         return;
     }
+    const quint64 connGen = ++m_connectGeneration;
     const bool directMode = m_settings && m_settings->sendspinMode() == QLatin1String("direct");
-    setStatusText(directMode ? QStringLiteral("Connecting direct Sendspin...")
-                             : QStringLiteral("Connecting Sendspin proxy..."));
-    if (directMode && m_secrets) {
-        m_secrets->loadSecret(QString::fromLatin1(SecretStore::kKeySendspinPriv),
-                              [this, url](const QByteArray &priv, bool privFound, const QString &) {
-            m_secrets->loadSecret(QString::fromLatin1(SecretStore::kKeySendspinPub),
-                                  [this, url, priv, privFound](const QByteArray &pub, bool pubFound, const QString &) {
-                m_secrets->loadSecret(QString::fromLatin1(SecretStore::kKeySendspinRemotePub),
-                                      [this, url, priv, privFound, pub, pubFound](const QByteArray &rpub, bool rpubFound, const QString &) {
-                    m_secrets->loadSecret(QString::fromLatin1(SecretStore::kKeySendspinPsk),
-                                          [this, url, priv, privFound, pub, pubFound, rpub, rpubFound](const QByteArray &psk, bool pskFound, const QString &) {
-                        if (privFound && pubFound && rpubFound) {
-                            m_transport->setNoiseCredentials(
-                                priv, pub, rpub,
-                                pskFound ? psk : NoiseSession::defaultSentinelPsk());
-                        }
-                        m_transport->connectToEndpoint(url, m_authToken, ISendspinTransport::Mode::Direct);
-                    });
-                });
-            });
-        });
+    setStatusText(directMode ? tr("Connecting direct Sendspin...")
+                             : tr("Connecting Sendspin proxy..."));
+    if (directMode) {
+        if (!m_secrets) {
+            m_shouldBeConnected = false;
+            const QString msg = tr("Direct Sendspin requires Sailfish Secrets key storage.");
+            setStatusText(msg);
+            emit errorOccurred(msg);
+            return;
+        }
+        loadDirectCredentialsAndConnect(url, connGen);
         return;
     }
-    m_transport->connectToEndpoint(
-        url,
-        m_authToken,
-        directMode ? ISendspinTransport::Mode::Direct : ISendspinTransport::Mode::Proxy);
+    m_transport->connectToEndpoint(url, m_authToken, ISendspinTransport::Mode::Proxy);
+}
+
+void SendspinPlayer::loadDirectCredentialsAndConnect(const QUrl &url, quint64 connGen)
+{
+    struct LoadedCreds {
+        QByteArray priv;
+        QByteArray pub;
+        QByteArray rpub;
+        QByteArray psk;
+        bool privFound = false;
+        bool pubFound = false;
+        bool rpubFound = false;
+        bool pskFound = false;
+        QString error;
+        int remaining = 4;
+
+        ~LoadedCreds()
+        {
+            cleanseByteArray(priv);
+            cleanseByteArray(psk);
+        }
+    };
+
+    auto creds = std::make_shared<LoadedCreds>();
+    QPointer<SendspinPlayer> guard(this);
+
+    auto onStepDone = [guard, creds, url, connGen]() {
+        if (--creds->remaining > 0) {
+            return;
+        }
+        if (!guard || connGen != guard->m_connectGeneration || !guard->m_shouldBeConnected) {
+            return;
+        }
+        if (!creds->error.isEmpty()) {
+            guard->m_shouldBeConnected = false;
+            guard->setStatusText(creds->error);
+            emit guard->errorOccurred(creds->error);
+            return;
+        }
+        if (!creds->privFound || !creds->pubFound || !creds->rpubFound
+            || creds->priv.size() != NoiseSession::kKeySize
+            || creds->pub.size() != NoiseSession::kKeySize
+            || creds->rpub.size() != NoiseSession::kKeySize) {
+            guard->m_shouldBeConnected = false;
+            const QString msg = tr("Direct Sendspin keys or paired server key are missing. "
+                                   "Generate keys and import the server public key in Settings.");
+            guard->setStatusText(msg);
+            emit guard->errorOccurred(msg);
+            return;
+        }
+        const QByteArray effectivePsk = (creds->pskFound && creds->psk.size() == NoiseSession::kKeySize)
+                                            ? creds->psk
+                                            : NoiseSession::defaultSentinelPsk();
+        guard->m_transport->setNoiseCredentials(creds->priv, creds->pub, creds->rpub, effectivePsk);
+        guard->m_transport->connectToEndpoint(url, guard->m_authToken, ISendspinTransport::Mode::Direct);
+    };
+
+    m_secrets->loadSecret(QString::fromLatin1(SecretStore::kKeySendspinPriv),
+                          [creds, onStepDone](const QByteArray &val, bool found, const QString &err) {
+        creds->priv = val;
+        creds->privFound = found;
+        if (!err.isEmpty() && creds->error.isEmpty()) {
+            creds->error = err;
+        }
+        onStepDone();
+    });
+    m_secrets->loadSecret(QString::fromLatin1(SecretStore::kKeySendspinPub),
+                          [creds, onStepDone](const QByteArray &val, bool found, const QString &err) {
+        creds->pub = val;
+        creds->pubFound = found;
+        if (!err.isEmpty() && creds->error.isEmpty()) {
+            creds->error = err;
+        }
+        onStepDone();
+    });
+    m_secrets->loadSecret(QString::fromLatin1(SecretStore::kKeySendspinRemotePub),
+                          [creds, onStepDone](const QByteArray &val, bool found, const QString &err) {
+        creds->rpub = val;
+        creds->rpubFound = found;
+        if (!err.isEmpty() && creds->error.isEmpty()) {
+            creds->error = err;
+        }
+        onStepDone();
+    });
+    m_secrets->loadSecret(QString::fromLatin1(SecretStore::kKeySendspinPsk),
+                          [creds, onStepDone](const QByteArray &val, bool found, const QString &err) {
+        creds->psk = val;
+        creds->pskFound = found;
+        if (!err.isEmpty() && creds->error.isEmpty()) {
+            creds->error = err;
+        }
+        onStepDone();
+    });
+}
+
+void SendspinPlayer::refreshDirectKeySummary()
+{
+    if (!m_secrets) {
+        return;
+    }
+    QPointer<SendspinPlayer> guard(this);
+    m_secrets->loadSecret(QString::fromLatin1(SecretStore::kKeySendspinPub),
+                          [guard](const QByteArray &pub, bool found, const QString &) {
+        if (!guard) {
+            return;
+        }
+        const QString b64 = (found && pub.size() == NoiseSession::kKeySize)
+                                ? QString::fromLatin1(pub.toBase64())
+                                : QString();
+        if (guard->m_localPublicKeyBase64 != b64) {
+            guard->m_localPublicKeyBase64 = b64;
+            emit guard->directKeysChanged();
+        }
+    });
+    m_secrets->loadSecret(QString::fromLatin1(SecretStore::kKeySendspinRemotePub),
+                          [guard](const QByteArray &rpub, bool found, const QString &) {
+        if (!guard) {
+            return;
+        }
+        const bool paired = found && rpub.size() == NoiseSession::kKeySize;
+        if (guard->m_hasDirectPairing != paired) {
+            guard->m_hasDirectPairing = paired;
+            emit guard->directKeysChanged();
+        }
+    });
 }
 
 void SendspinPlayer::sendControllerCommand(const QString &command)
@@ -280,15 +441,139 @@ bool SendspinPlayer::generateAndSaveDirectKeys()
     QByteArray priv;
     QByteArray pub;
     if (!NoiseSession::generateStaticKeyPair(priv, pub)) {
+        emit directKeysSaved(false, tr("Failed to generate X25519 keypair"));
         return false;
     }
-    if (m_secrets) {
-        m_secrets->storeSecret(QString::fromLatin1(SecretStore::kKeySendspinPriv), priv, [](bool, const QString &) {});
-        m_secrets->storeSecret(QString::fromLatin1(SecretStore::kKeySendspinPub), pub, [](bool, const QString &) {});
-        m_secrets->storeSecret(QString::fromLatin1(SecretStore::kKeySendspinPsk),
-                               NoiseSession::defaultSentinelPsk(),
-                               [](bool, const QString &) {});
+
+    QByteArray psk(NoiseSession::kKeySize, '\0');
+    if (RAND_bytes(reinterpret_cast<unsigned char *>(psk.data()), psk.size()) != 1) {
+        cleanseByteArray(priv);
+        cleanseByteArray(psk);
+        emit directKeysSaved(false, tr("Failed to generate random pre-shared key"));
+        return false;
     }
+
+    if (!m_secrets) {
+        cleanseByteArray(priv);
+        cleanseByteArray(psk);
+        emit directKeysSaved(false, tr("Sailfish Secrets store is unavailable"));
+        return false;
+    }
+
+    auto privHold = std::make_shared<QByteArray>(priv);
+    auto pskHold = std::make_shared<QByteArray>(psk);
+    cleanseByteArray(priv);
+    cleanseByteArray(psk);
+
+    QPointer<SendspinPlayer> guard(this);
+    m_secrets->storeSecret(QString::fromLatin1(SecretStore::kKeySendspinPriv), *privHold,
+                           [guard, privHold, pub, pskHold](bool ok1, const QString &err1) {
+        cleanseByteArray(*privHold);
+        if (!guard) {
+            cleanseByteArray(*pskHold);
+            return;
+        }
+        if (!ok1) {
+            cleanseByteArray(*pskHold);
+            emit guard->errorOccurred(err1);
+            emit guard->directKeysSaved(false, err1);
+            return;
+        }
+        guard->m_secrets->storeSecret(QString::fromLatin1(SecretStore::kKeySendspinPub), pub,
+                                      [guard, pub, pskHold](bool ok2, const QString &err2) {
+            if (!guard) {
+                cleanseByteArray(*pskHold);
+                return;
+            }
+            if (!ok2) {
+                cleanseByteArray(*pskHold);
+                emit guard->errorOccurred(err2);
+                emit guard->directKeysSaved(false, err2);
+                return;
+            }
+            guard->m_secrets->storeSecret(QString::fromLatin1(SecretStore::kKeySendspinPsk), *pskHold,
+                                          [guard, pub, pskHold](bool ok3, const QString &err3) {
+                cleanseByteArray(*pskHold);
+                if (!guard) {
+                    return;
+                }
+                if (!ok3) {
+                    emit guard->errorOccurred(err3);
+                    emit guard->directKeysSaved(false, err3);
+                    return;
+                }
+                guard->m_localPublicKeyBase64 = QString::fromLatin1(pub.toBase64());
+                emit guard->directKeysChanged();
+                emit guard->directKeysSaved(true, QString());
+            });
+        });
+    });
+    return true;
+}
+
+bool SendspinPlayer::importDirectPeerPairing(const QString &remotePubBase64,
+                                             const QString &pskBase64)
+{
+    const QByteArray rpub = QByteArray::fromBase64(remotePubBase64.trimmed().toLatin1());
+    if (rpub.size() != NoiseSession::kKeySize) {
+        emit errorOccurred(tr("Invalid remote public key (expected 32-byte base64 key)."));
+        return false;
+    }
+
+    QByteArray psk;
+    if (!pskBase64.trimmed().isEmpty()) {
+        psk = QByteArray::fromBase64(pskBase64.trimmed().toLatin1());
+        if (psk.size() != NoiseSession::kKeySize) {
+            cleanseByteArray(psk);
+            emit errorOccurred(tr("Invalid pre-shared key (expected 32-byte base64 key)."));
+            return false;
+        }
+    }
+
+    if (!m_secrets) {
+        cleanseByteArray(psk);
+        emit errorOccurred(tr("Sailfish Secrets store is unavailable"));
+        return false;
+    }
+
+    auto pskHold = std::make_shared<QByteArray>(psk);
+    cleanseByteArray(psk);
+
+    QPointer<SendspinPlayer> guard(this);
+    m_secrets->storeSecret(QString::fromLatin1(SecretStore::kKeySendspinRemotePub), rpub,
+                           [guard, pskHold](bool ok, const QString &err) {
+        if (!guard) {
+            cleanseByteArray(*pskHold);
+            return;
+        }
+        if (!ok) {
+            cleanseByteArray(*pskHold);
+            emit guard->errorOccurred(err);
+            emit guard->directKeysSaved(false, err);
+            return;
+        }
+        if (pskHold->isEmpty()) {
+            guard->m_hasDirectPairing = true;
+            emit guard->directKeysChanged();
+            emit guard->directKeysSaved(true, QString());
+            return;
+        }
+        guard->m_secrets->storeSecret(QString::fromLatin1(SecretStore::kKeySendspinPsk), *pskHold,
+                                      [guard, pskHold](bool ok2, const QString &err2) {
+            cleanseByteArray(*pskHold);
+            if (!guard) {
+                return;
+            }
+            if (!ok2) {
+                emit guard->errorOccurred(err2);
+                emit guard->directKeysSaved(false, err2);
+                return;
+            }
+            guard->m_hasDirectPairing = true;
+            emit guard->directKeysChanged();
+            emit guard->directKeysSaved(true, QString());
+        });
+    });
     return true;
 }
 
@@ -325,7 +610,7 @@ void SendspinPlayer::onTransportConnected()
     m_connected = true;
     m_clockSync.reset();
     m_clockSamplesSent = 0;
-    setStatusText(QStringLiteral("Handshaking Sendspin..."));
+    setStatusText(tr("Handshaking Sendspin..."));
     emit connectionStateChanged();
 
     sendClientHello();
@@ -342,10 +627,10 @@ void SendspinPlayer::onTransportDisconnected(const QString &reason)
     handleStreamEnd();
     m_connected = false;
     setPlaying(false);
-    setStatusText(reason.isEmpty() ? QStringLiteral("Disconnected") : reason);
+    setStatusText(reason.isEmpty() ? tr("Disconnected") : reason);
     emit connectionStateChanged();
 
-    if (m_enabled && m_maBaseUrl.isValid()) {
+    if (m_shouldBeConnected && m_enabled && m_maBaseUrl.isValid()) {
         m_reconnectTimer.start();
     }
 }
@@ -361,7 +646,7 @@ void SendspinPlayer::onTransportText(const QString &json)
     const QJsonObject payload = obj.value(QStringLiteral("payload")).toObject();
 
     if (type == QLatin1String("server/hello")) {
-        setStatusText(QStringLiteral("Ready"));
+        setStatusText(tr("Ready"));
         emit connectionStateChanged();
         sendClientState();
     } else if (type == QLatin1String("server/time")) {
@@ -392,6 +677,12 @@ void SendspinPlayer::onTransportBinary(const QByteArray &data)
         if (!parseAudioBinaryFrame(data, serverTsUs, sendAheadUs, payload)) {
             return;
         }
+        const int queued = m_inFlightDecoderFrames.load(std::memory_order_acquire);
+        if (queued >= kMaxDecoderQueueDepth) {
+            // Drop excess frame rather than growing the queued invocation backlog unboundedly.
+            return;
+        }
+        m_inFlightDecoderFrames.fetch_add(1, std::memory_order_acq_rel);
         const qint64 delayUs = m_totalPlayoutDelayUs.load(std::memory_order_relaxed);
         QMetaObject::invokeMethod(m_decoderWorker,
                                   "decodeAndPush",
@@ -417,7 +708,7 @@ void SendspinPlayer::onTransportError(const QString &error)
 void SendspinPlayer::onOnlineStateChanged(bool isOnline)
 {
     m_clockSync.reset();
-    if (isOnline && m_enabled && !m_connected && m_maBaseUrl.isValid()) {
+    if (isOnline && m_shouldBeConnected && m_enabled && !m_connected && m_maBaseUrl.isValid()) {
         reconnect();
     } else if (isOnline && m_connected) {
         m_clockSamplesSent = 0;
@@ -512,8 +803,8 @@ void SendspinPlayer::sendClientHello()
     });
 
     QJsonObject deviceInfo;
-    deviceInfo.insert(QStringLiteral("product_name"), QStringLiteral("Sailfish OS"));
-    deviceInfo.insert(QStringLiteral("manufacturer"), QStringLiteral("Jolla"));
+    deviceInfo.insert(QStringLiteral("product_name"), QSysInfo::prettyProductName());
+    deviceInfo.insert(QStringLiteral("manufacturer"), QSysInfo::productType());
     deviceInfo.insert(QStringLiteral("software_version"), QStringLiteral("0.1.0"));
 
     QJsonObject payload;
@@ -566,14 +857,32 @@ void SendspinPlayer::handleStreamStart(const QJsonObject &payload)
     const QJsonObject playerStream = payload.contains(QStringLiteral("player"))
                                          ? payload.value(QStringLiteral("player")).toObject()
                                          : payload;
-    const QString codec = playerStream.value(QStringLiteral("codec")).toString(QStringLiteral("pcm"));
+    const QString codec = playerStream.value(QStringLiteral("codec")).toString(QStringLiteral("pcm")).trimmed().toLower();
     const int sampleRate = playerStream.value(QStringLiteral("sample_rate")).toInt(48000);
     const int channels = playerStream.value(QStringLiteral("channels")).toInt(2);
     const int bitDepth = playerStream.value(QStringLiteral("bit_depth")).toInt(16);
+
+    if (codec != QLatin1String("flac") && codec != QLatin1String("opus") && codec != QLatin1String("pcm")) {
+        emit errorOccurred(tr("Unsupported Sendspin stream codec: %1").arg(codec));
+        return;
+    }
+    if (sampleRate < AudioDecoder::kMinSampleRate || sampleRate > AudioDecoder::kMaxSampleRate) {
+        emit errorOccurred(tr("Unsupported Sendspin sample rate: %1").arg(sampleRate));
+        return;
+    }
+    if (channels < AudioDecoder::kMinChannels || channels > AudioDecoder::kMaxChannels) {
+        emit errorOccurred(tr("Unsupported Sendspin channel count: %1").arg(channels));
+        return;
+    }
+    if (bitDepth != 16 && bitDepth != 24 && bitDepth != 32) {
+        emit errorOccurred(tr("Unsupported Sendspin bit depth: %1").arg(bitDepth));
+        return;
+    }
+
     const QByteArray codecHeader = QByteArray::fromBase64(
         playerStream.value(QStringLiteral("codec_header")).toString().toLatin1());
 
-    const int outputBits = AudioOutputSink::negotiateOutputBits(sampleRate, channels, bitDepth);
+    const int outputBits = (bitDepth >= 24 && m_audioSink && m_audioSink->supports32Bit()) ? 32 : 16;
     const int bufMs = m_settings ? m_settings->bufferMs() : 250;
     m_totalPlayoutDelayUs.store(static_cast<qint64>(bufMs + m_btSyncOffsetMs) * 1000LL,
                                 std::memory_order_relaxed);
@@ -598,9 +907,8 @@ void SendspinPlayer::handleStreamStart(const QJsonObject &payload)
 
     m_streamActive = true;
     setPlaying(true);
-    m_activeCodecBadge = QStringLiteral("%1 %2kHz / %3-bit")
-                             .arg(codec.toUpper())
-                             .arg(sampleRate / 1000)
+    m_activeCodecBadge = tr("%1 %2 / %3-bit")
+                             .arg(codec.toUpper(), formatSampleRateKhz(sampleRate))
                              .arg(bitDepth);
     emit streamInfoChanged();
 }

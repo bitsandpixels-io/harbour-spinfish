@@ -4,6 +4,7 @@
 #include <QString>
 
 #include <cstdint>
+#include <vector>
 
 struct OpusDecoder;
 
@@ -22,6 +23,12 @@ public:
         Opus,
         Pcm
     };
+
+    static constexpr int kMinSampleRate = 8000;
+    static constexpr int kMaxSampleRate = 384000;
+    static constexpr int kMinChannels = 1;
+    static constexpr int kMaxChannels = 8;
+    static constexpr int kMaxDecodedChunkBytes = 4 * 1024 * 1024;
 
     AudioDecoder();
     ~AudioDecoder();
@@ -54,14 +61,14 @@ public:
 private:
     bool decodeFlacChunk(const QByteArray &payload, QByteArray &pcmOut, QString *errorOut);
     bool decodeOpusChunk(const QByteArray &payload, QByteArray &pcmOut, QString *errorOut);
-    bool decodePcmChunk(const QByteArray &payload, QByteArray &pcmOut);
+    bool decodePcmChunk(const QByteArray &payload, QByteArray &pcmOut, QString *errorOut);
 
-    static void convertS32ToOutput(const int32_t *src,
+    static bool convertS32ToOutput(const int32_t *src,
                                    size_t sampleCount,
                                    int sourceBits,
                                    int targetBits,
                                    QByteArray &pcmOut);
-    static void convertS16ToOutput(const int16_t *src,
+    static bool convertS16ToOutput(const int16_t *src,
                                    size_t sampleCount,
                                    int targetBits,
                                    QByteArray &pcmOut);
@@ -73,6 +80,10 @@ private:
     int m_outputBitDepth = 16;
 
     QByteArray m_flacHeader;
+    QByteArray m_flacCombinedScratch;
+    QByteArray m_chunkScratch;
+    std::vector<int32_t> m_s32Scratch;
+    std::vector<int16_t> m_s16Scratch;
     OpusDecoder *m_opus = nullptr;
 };
 

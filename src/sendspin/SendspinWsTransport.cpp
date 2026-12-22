@@ -7,13 +7,29 @@
 #include <QJsonObject>
 #include <QWebSocket>
 
+#include <openssl/crypto.h>
+
 namespace ma {
+
+namespace {
+void cleanseQByteArray(QByteArray &buf)
+{
+    if (!buf.isEmpty()) {
+        OPENSSL_cleanse(buf.data(), static_cast<size_t>(buf.size()));
+    }
+    buf.clear();
+}
+} // namespace
 
 SendspinWsTransport::SendspinWsTransport(SettingsStore *settings, QObject *parent)
     : ISendspinTransport(parent)
     , m_settings(settings)
     , m_socket(new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this))
 {
+    m_handshakeTimer.setSingleShot(true);
+    m_handshakeTimer.setInterval(kHandshakeTimeoutMs);
+    connect(&m_handshakeTimer, &QTimer::timeout,
+            this, &SendspinWsTransport::onHandshakeTimeout);
     connect(m_socket.get(), &QWebSocket::connected,
             this, &SendspinWsTransport::onSocketConnected);
     connect(m_socket.get(), &QWebSocket::disconnected,
@@ -31,9 +47,22 @@ SendspinWsTransport::SendspinWsTransport(SettingsStore *settings, QObject *paren
 
 SendspinWsTransport::~SendspinWsTransport()
 {
+    m_handshakeTimer.stop();
     if (m_socket) {
         m_socket->abort();
     }
+    clearCredentials();
+    m_noise.clearSecrets();
+}
+
+void SendspinWsTransport::clearCredentials()
+{
+    m_authToken.fill(QChar(0));
+    m_authToken.clear();
+    cleanseQByteArray(m_localPriv);
+    cleanseQByteArray(m_localPub);
+    cleanseQByteArray(m_remotePub);
+    cleanseQByteArray(m_psk);
 }
 
 void SendspinWsTransport::setNoiseCredentials(const QByteArray &localPriv,
@@ -63,7 +92,7 @@ void SendspinWsTransport::connectToEndpoint(const QUrl &wsUrl,
     m_mode = mode;
 
     if (!m_wsUrl.isValid()) {
-        emit transportError(QStringLiteral("Invalid Sendspin WebSocket URL"));
+        emit transportError(tr("Invalid Sendspin WebSocket URL"));
         setState(State::Disconnected);
         return;
     }
@@ -79,9 +108,12 @@ void SendspinWsTransport::connectToEndpoint(const QUrl &wsUrl,
 
 void SendspinWsTransport::disconnectFromEndpoint()
 {
+    m_handshakeTimer.stop();
     if (m_socket && m_socket->state() != QAbstractSocket::UnconnectedState) {
         m_socket->close();
     }
+    m_noise.clearSecrets();
+    clearCredentials();
     setState(State::Disconnected);
 }
 
@@ -125,6 +157,7 @@ void SendspinWsTransport::onSocketConnected()
 {
     if (m_mode == Mode::Proxy) {
         setState(State::Authenticating);
+        m_handshakeTimer.start();
         QJsonObject auth;
         auth.insert(QStringLiteral("type"), QStringLiteral("auth"));
         auth.insert(QStringLiteral("token"), m_authToken);
@@ -140,7 +173,7 @@ void SendspinWsTransport::onSocketConnected()
                             m_localPub,
                             m_remotePub,
                             m_psk)) {
-        emit transportError(QStringLiteral("Direct Sendspin Noise keys are not configured"));
+        emit transportError(tr("Direct Sendspin Noise keys are not configured"));
         disconnectFromEndpoint();
         return;
     }
@@ -151,11 +184,14 @@ void SendspinWsTransport::onSocketConnected()
         disconnectFromEndpoint();
         return;
     }
+    m_handshakeTimer.start();
     m_socket->sendBinaryMessage(msg1);
 }
 
 void SendspinWsTransport::onSocketDisconnected()
 {
+    m_handshakeTimer.stop();
+    m_noise.clearSecrets();
     const QString reason = m_socket ? m_socket->closeReason() : QString();
     setState(State::Disconnected);
     emit disconnected(reason);
@@ -163,18 +199,25 @@ void SendspinWsTransport::onSocketDisconnected()
 
 void SendspinWsTransport::onSocketTextReceived(const QString &message)
 {
+    if (message.size() > kMaxWsPayloadBytes) {
+        emit transportError(tr("Sendspin text message exceeded size limit"));
+        disconnectFromEndpoint();
+        return;
+    }
     if (m_mode == Mode::Proxy && m_state == State::Authenticating) {
         const QJsonDocument doc = QJsonDocument::fromJson(message.toUtf8());
         const QJsonObject obj = doc.object();
         const QString type = obj.value(QStringLiteral("type")).toString();
         if (type == QLatin1String("auth_ok") || obj.value(QStringLiteral("authenticated")).toBool(false)) {
+            m_handshakeTimer.stop();
             setState(State::Connected);
             emit connected();
             return;
         }
         if (type == QLatin1String("auth_error") || type == QLatin1String("error")) {
+            m_handshakeTimer.stop();
             const QString err = obj.value(QStringLiteral("message")).toString(
-                QStringLiteral("Sendspin proxy authentication failed"));
+                tr("Sendspin proxy authentication failed"));
             emit transportError(err);
             disconnectFromEndpoint();
             return;
@@ -188,15 +231,22 @@ void SendspinWsTransport::onSocketTextReceived(const QString &message)
 
 void SendspinWsTransport::onSocketBinaryReceived(const QByteArray &data)
 {
+    if (data.size() > kMaxWsPayloadBytes) {
+        emit transportError(tr("Sendspin binary frame exceeded size limit"));
+        disconnectFromEndpoint();
+        return;
+    }
     if (m_mode == Mode::Direct) {
         if (m_state == State::Handshaking) {
             QByteArray payload;
             QString err;
             if (!m_noise.processHandshakeMessage2(data, payload, &err)) {
+                m_handshakeTimer.stop();
                 emit transportError(err);
                 disconnectFromEndpoint();
                 return;
             }
+            m_handshakeTimer.stop();
             setState(State::Connected);
             emit connected();
             return;
@@ -226,7 +276,7 @@ void SendspinWsTransport::onSocketBinaryReceived(const QByteArray &data)
 void SendspinWsTransport::onSocketError(QAbstractSocket::SocketError error)
 {
     Q_UNUSED(error)
-    const QString msg = m_socket ? m_socket->errorString() : QStringLiteral("Sendspin WebSocket error");
+    const QString msg = m_socket ? m_socket->errorString() : tr("Sendspin WebSocket error");
     emit transportError(msg);
 }
 
@@ -250,6 +300,14 @@ void SendspinWsTransport::onSslErrors(const QList<QSslError> &errors)
                                  fp,
                                  TlsUtils::formatCertSubject(cert),
                                  TlsUtils::summarizeSslErrors(errors));
+}
+
+void SendspinWsTransport::onHandshakeTimeout()
+{
+    if (m_state == State::Authenticating || m_state == State::Handshaking) {
+        emit transportError(tr("Sendspin handshake timed out"));
+        disconnectFromEndpoint();
+    }
 }
 
 void SendspinWsTransport::setState(State state)

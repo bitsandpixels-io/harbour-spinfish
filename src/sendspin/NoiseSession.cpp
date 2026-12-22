@@ -1,8 +1,10 @@
 #include "sendspin/NoiseSession.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QMessageAuthenticationCode>
 
+#include <openssl/crypto.h>
 #include <openssl/evp.h>
 
 #include <cstring>
@@ -10,6 +12,14 @@
 namespace ma {
 
 namespace {
+
+void cleanseBytes(QByteArray &buf)
+{
+    if (!buf.isEmpty()) {
+        OPENSSL_cleanse(buf.data(), static_cast<size_t>(buf.size()));
+    }
+    buf.clear();
+}
 
 QByteArray protocolNameForSuite(NoiseSession::CipherSuite suite)
 {
@@ -20,6 +30,36 @@ QByteArray protocolNameForSuite(NoiseSession::CipherSuite suite)
 }
 
 } // namespace
+
+NoiseSession::~NoiseSession()
+{
+    clearSecrets();
+}
+
+void NoiseSession::clearSecrets()
+{
+    cleanseBytes(m_sPriv);
+    cleanseBytes(m_sPub);
+    cleanseBytes(m_rsPub);
+    cleanseBytes(m_ePriv);
+    cleanseBytes(m_ePub);
+    cleanseBytes(m_rePub);
+    cleanseBytes(m_psk);
+    cleanseBytes(m_ck);
+    cleanseBytes(m_h);
+    cleanseBytes(m_handshakeCipher.key);
+    m_handshakeCipher.nonce = 0;
+    m_handshakeCipher.hasKey = false;
+    cleanseBytes(m_sendCipher.key);
+    m_sendCipher.nonce = 0;
+    m_sendCipher.hasKey = false;
+    cleanseBytes(m_recvCipher.key);
+    m_recvCipher.nonce = 0;
+    m_recvCipher.hasKey = false;
+    m_initialized = false;
+    m_handshakeComplete = false;
+    m_step = 0;
+}
 
 bool NoiseSession::generateStaticKeyPair(QByteArray &privateKeyOut, QByteArray &publicKeyOut)
 {
@@ -47,7 +87,8 @@ bool NoiseSession::generateStaticKeyPair(QByteArray &privateKeyOut, QByteArray &
 
 QByteArray NoiseSession::defaultSentinelPsk()
 {
-    return QByteArray(kKeySize, '\0');
+    return QCryptographicHash::hash(QByteArrayLiteral("sendspin-sentinel-psk-v1"),
+                                    QCryptographicHash::Sha256);
 }
 
 bool NoiseSession::initialize(Role role,
@@ -108,14 +149,14 @@ bool NoiseSession::createHandshakeMessage1(const QByteArray &payload,
 {
     if (!m_initialized || m_role != Role::Initiator || m_step != 0) {
         if (errorOut) {
-            *errorOut = QStringLiteral("Invalid state for handshake message 1");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "Invalid state for handshake message 1");
         }
         return false;
     }
 
     if (!generateStaticKeyPair(m_ePriv, m_ePub)) {
         if (errorOut) {
-            *errorOut = QStringLiteral("Failed to generate ephemeral X25519 keypair");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "Failed to generate ephemeral X25519 keypair");
         }
         return false;
     }
@@ -125,20 +166,22 @@ bool NoiseSession::createHandshakeMessage1(const QByteArray &payload,
     QByteArray dhEs;
     if (!x25519Dh(m_ePriv, m_rsPub, dhEs)) {
         if (errorOut) {
-            *errorOut = QStringLiteral("X25519 DH (es) failed");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "X25519 DH (es) failed");
         }
         return false;
     }
     mixKey(dhEs);
+    cleanseBytes(dhEs);
 
     QByteArray dhSs;
     if (!x25519Dh(m_sPriv, m_rsPub, dhSs)) {
         if (errorOut) {
-            *errorOut = QStringLiteral("X25519 DH (ss) failed");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "X25519 DH (ss) failed");
         }
         return false;
     }
     mixKey(dhSs);
+    cleanseBytes(dhSs);
 
     QByteArray encPayload;
     if (!encryptAndHash(payload, encPayload, errorOut)) {
@@ -156,13 +199,13 @@ bool NoiseSession::processHandshakeMessage1(const QByteArray &message,
 {
     if (!m_initialized || m_role != Role::Responder || m_step != 0) {
         if (errorOut) {
-            *errorOut = QStringLiteral("Invalid state for processing handshake message 1");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "Invalid state for processing handshake message 1");
         }
         return false;
     }
     if (message.size() < kKeySize) {
         if (errorOut) {
-            *errorOut = QStringLiteral("Handshake message 1 too short");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "Handshake message 1 too short");
         }
         return false;
     }
@@ -173,20 +216,22 @@ bool NoiseSession::processHandshakeMessage1(const QByteArray &message,
     QByteArray dhEs;
     if (!x25519Dh(m_sPriv, m_rePub, dhEs)) {
         if (errorOut) {
-            *errorOut = QStringLiteral("X25519 DH (es) failed");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "X25519 DH (es) failed");
         }
         return false;
     }
     mixKey(dhEs);
+    cleanseBytes(dhEs);
 
     QByteArray dhSs;
     if (!x25519Dh(m_sPriv, m_rsPub, dhSs)) {
         if (errorOut) {
-            *errorOut = QStringLiteral("X25519 DH (ss) failed");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "X25519 DH (ss) failed");
         }
         return false;
     }
     mixKey(dhSs);
+    cleanseBytes(dhSs);
 
     if (!decryptAndHash(message.mid(kKeySize), payloadOut, errorOut)) {
         return false;
@@ -202,14 +247,14 @@ bool NoiseSession::createHandshakeMessage2(const QByteArray &payload,
 {
     if (!m_initialized || m_role != Role::Responder || m_step != 1) {
         if (errorOut) {
-            *errorOut = QStringLiteral("Invalid state for handshake message 2");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "Invalid state for handshake message 2");
         }
         return false;
     }
 
     if (!generateStaticKeyPair(m_ePriv, m_ePub)) {
         if (errorOut) {
-            *errorOut = QStringLiteral("Failed to generate responder ephemeral X25519 keypair");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "Failed to generate responder ephemeral X25519 keypair");
         }
         return false;
     }
@@ -219,20 +264,22 @@ bool NoiseSession::createHandshakeMessage2(const QByteArray &payload,
     QByteArray dhEe;
     if (!x25519Dh(m_ePriv, m_rePub, dhEe)) {
         if (errorOut) {
-            *errorOut = QStringLiteral("X25519 DH (ee) failed");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "X25519 DH (ee) failed");
         }
         return false;
     }
     mixKey(dhEe);
+    cleanseBytes(dhEe);
 
     QByteArray dhSe;
     if (!x25519Dh(m_ePriv, m_rsPub, dhSe)) {
         if (errorOut) {
-            *errorOut = QStringLiteral("X25519 DH (se) failed");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "X25519 DH (se) failed");
         }
         return false;
     }
     mixKey(dhSe);
+    cleanseBytes(dhSe);
 
     mixKeyAndHash(m_psk);
 
@@ -254,13 +301,13 @@ bool NoiseSession::processHandshakeMessage2(const QByteArray &message,
 {
     if (!m_initialized || m_role != Role::Initiator || m_step != 1) {
         if (errorOut) {
-            *errorOut = QStringLiteral("Invalid state for processing handshake message 2");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "Invalid state for processing handshake message 2");
         }
         return false;
     }
     if (message.size() < kKeySize) {
         if (errorOut) {
-            *errorOut = QStringLiteral("Handshake message 2 too short");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "Handshake message 2 too short");
         }
         return false;
     }
@@ -271,20 +318,22 @@ bool NoiseSession::processHandshakeMessage2(const QByteArray &message,
     QByteArray dhEe;
     if (!x25519Dh(m_ePriv, m_rePub, dhEe)) {
         if (errorOut) {
-            *errorOut = QStringLiteral("X25519 DH (ee) failed");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "X25519 DH (ee) failed");
         }
         return false;
     }
     mixKey(dhEe);
+    cleanseBytes(dhEe);
 
     QByteArray dhSe;
     if (!x25519Dh(m_sPriv, m_rePub, dhSe)) {
         if (errorOut) {
-            *errorOut = QStringLiteral("X25519 DH (se) failed");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "X25519 DH (se) failed");
         }
         return false;
     }
     mixKey(dhSe);
+    cleanseBytes(dhSe);
 
     mixKeyAndHash(m_psk);
 
@@ -314,7 +363,7 @@ bool NoiseSession::encryptTransport(const QByteArray &plaintext,
 {
     if (!m_handshakeComplete) {
         if (errorOut) {
-            *errorOut = QStringLiteral("Noise handshake is not complete");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "Noise handshake is not complete");
         }
         return false;
     }
@@ -327,7 +376,7 @@ bool NoiseSession::decryptTransport(const QByteArray &ciphertext,
 {
     if (!m_handshakeComplete) {
         if (errorOut) {
-            *errorOut = QStringLiteral("Noise handshake is not complete");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "Noise handshake is not complete");
         }
         return false;
     }
@@ -432,13 +481,13 @@ bool NoiseSession::aeadEncrypt(CipherState &cs,
 {
     if (!cs.hasKey || cs.key.size() != kKeySize) {
         if (errorOut) {
-            *errorOut = QStringLiteral("Missing AEAD encryption key");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "Missing AEAD encryption key");
         }
         return false;
     }
     if (cs.nonce == UINT64_MAX) {
         if (errorOut) {
-            *errorOut = QStringLiteral("Noise nonce exhausted");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "Noise nonce exhausted");
         }
         return false;
     }
@@ -492,7 +541,7 @@ bool NoiseSession::aeadEncrypt(CipherState &cs,
     if (!ok) {
         ctOut.clear();
         if (errorOut) {
-            *errorOut = QStringLiteral("AEAD encryption failed");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "AEAD encryption failed");
         }
         return false;
     }
@@ -510,13 +559,13 @@ bool NoiseSession::aeadDecrypt(CipherState &cs,
 {
     if (!cs.hasKey || cs.key.size() != kKeySize || ct.size() < kTagSize) {
         if (errorOut) {
-            *errorOut = QStringLiteral("Invalid AEAD decryption input");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "Invalid AEAD decryption input");
         }
         return false;
     }
     if (cs.nonce == UINT64_MAX) {
         if (errorOut) {
-            *errorOut = QStringLiteral("Noise nonce exhausted");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "Noise nonce exhausted");
         }
         return false;
     }
@@ -573,7 +622,7 @@ bool NoiseSession::aeadDecrypt(CipherState &cs,
     if (!ok) {
         ptOut.clear();
         if (errorOut) {
-            *errorOut = QStringLiteral("AEAD authentication failed");
+            *errorOut = QCoreApplication::translate("ma::NoiseSession", "AEAD authentication failed");
         }
         return false;
     }
@@ -607,7 +656,12 @@ bool NoiseSession::x25519Dh(const QByteArray &priv32, const QByteArray &pub32, Q
                 && EVP_PKEY_derive_set_peer(ctx, pubKey) == 1
                 && EVP_PKEY_derive(ctx, reinterpret_cast<unsigned char *>(sharedOut.data()), &outLen) == 1
                 && outLen == kKeySize) {
-                ok = true;
+                static const unsigned char kZeros[kKeySize] = {0};
+                if (CRYPTO_memcmp(sharedOut.constData(), kZeros, kKeySize) != 0) {
+                    ok = true;
+                } else {
+                    cleanseBytes(sharedOut);
+                }
             }
             EVP_PKEY_CTX_free(ctx);
         }

@@ -5,6 +5,7 @@
 
 #include <QAbstractSocket>
 #include <QSslError>
+#include <QTimer>
 #include <QUrl>
 
 #include <memory>
@@ -24,6 +25,9 @@ class SendspinWsTransport : public ISendspinTransport
     Q_OBJECT
 
 public:
+    static constexpr int kHandshakeTimeoutMs = 10000;
+    static constexpr int kMaxWsPayloadBytes = 8 * 1024 * 1024;
+
     explicit SendspinWsTransport(SettingsStore *settings, QObject *parent = nullptr);
     ~SendspinWsTransport() override;
 
@@ -48,12 +52,15 @@ private slots:
     void onSocketBinaryReceived(const QByteArray &data);
     void onSocketError(QAbstractSocket::SocketError error);
     void onSslErrors(const QList<QSslError> &errors);
+    void onHandshakeTimeout();
 
 private:
     void setState(State state);
+    void clearCredentials();
 
     SettingsStore *m_settings = nullptr;
     std::unique_ptr<QWebSocket> m_socket;
+    QTimer m_handshakeTimer;
     QUrl m_wsUrl;
     QString m_authToken;
     Mode m_mode = Mode::Proxy;

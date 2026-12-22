@@ -107,13 +107,24 @@ int AudioOutputSink::negotiateOutputBits(int sampleRate, int channels, int reque
     return 16;
 }
 
+bool AudioOutputSink::supports32Bit() const
+{
+    return m_supports32Bit.load(std::memory_order_acquire);
+}
+
+void AudioOutputSink::probeCapabilities()
+{
+    const bool sup32 = (negotiateOutputBits(48000, 2, 32) == 32);
+    m_supports32Bit.store(sup32, std::memory_order_release);
+}
+
 void AudioOutputSink::startStream(int sampleRate, int channels, int outputBits, int bufferMs)
 {
     stopStream();
 
-    const int sr = sampleRate > 0 ? sampleRate : 48000;
-    const int ch = channels > 0 ? channels : 2;
-    const int bits = (outputBits == 32) ? 32 : 16;
+    const int sr = std::max(8000, std::min(384000, sampleRate));
+    const int ch = std::max(1, std::min(8, channels));
+    int bits = (outputBits == 32) ? 32 : 16;
 
     QAudioFormat fmt;
     fmt.setSampleRate(sr);
@@ -125,10 +136,26 @@ void AudioOutputSink::startStream(int sampleRate, int channels, int outputBits, 
 
     QAudioDeviceInfo dev = QAudioDeviceInfo::defaultOutputDevice();
     if (!dev.isNull() && !dev.isFormatSupported(fmt)) {
-        fmt.setSampleSize(16);
-        if (!dev.isFormatSupported(fmt)) {
-            fmt = dev.nearestFormat(fmt);
+        if (bits == 32) {
+            fmt.setSampleSize(16);
+            bits = 16;
         }
+        if (!dev.isFormatSupported(fmt)) {
+            const QAudioFormat nearest = dev.nearestFormat(fmt);
+            if (nearest.sampleRate() != sr || nearest.channelCount() != ch
+                || (nearest.sampleSize() != 16 && nearest.sampleSize() != 32)) {
+                emit audioError(tr("Audio device does not support %1 Hz / %2 ch")
+                                    .arg(sr)
+                                    .arg(ch));
+                return;
+            }
+            fmt = nearest;
+            bits = fmt.sampleSize();
+        }
+    }
+    m_supports32Bit.store(bits == 32, std::memory_order_release);
+    if (m_jitter) {
+        m_jitter->setFormat(fmt.sampleRate(), fmt.channelCount(), fmt.sampleSize() / 8);
     }
 
     m_expectingStop = false;
@@ -149,7 +176,7 @@ void AudioOutputSink::startStream(int sampleRate, int channels, int outputBits, 
     m_audioOutput->start(m_ioDevice.get());
 
     if (m_audioOutput->error() != QAudio::NoError) {
-        emit audioError(QStringLiteral("Audio output start error (%1)")
+        emit audioError(tr("Audio output start error (%1)")
                             .arg(static_cast<int>(m_audioOutput->error())));
         return;
     }

@@ -34,9 +34,11 @@ public:
     static constexpr int kTagSize = 16;
 
     NoiseSession() = default;
+    ~NoiseSession();
 
     static bool generateStaticKeyPair(QByteArray &privateKeyOut, QByteArray &publicKeyOut);
     static QByteArray defaultSentinelPsk();
+    void clearSecrets();
 
     bool initialize(Role role,
                     CipherSuite suite,

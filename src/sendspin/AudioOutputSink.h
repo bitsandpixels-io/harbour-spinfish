@@ -5,6 +5,7 @@
 #include <QIODevice>
 #include <QObject>
 
+#include <atomic>
 #include <memory>
 
 class QAudioOutput;
@@ -56,8 +57,10 @@ public:
     ~AudioOutputSink() override;
 
     static int negotiateOutputBits(int sampleRate, int channels, int requestedBits);
+    bool supports32Bit() const;
 
 public slots:
+    void probeCapabilities();
     void startStream(int sampleRate, int channels, int outputBits, int bufferMs);
     void stopStream();
     void setVolume(double linearVolume);
@@ -82,6 +85,7 @@ private:
     double m_linearVolume = 1.0;
     bool m_muted = false;
     bool m_expectingStop = false;
+    std::atomic<bool> m_supports32Bit{false};
 };
 
 } // namespace ma

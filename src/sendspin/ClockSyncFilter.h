@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QElapsedTimer>
+#include <QReadWriteLock>
 #include <QVector>
 
 #include <cstdint>
@@ -49,6 +50,7 @@ private:
 
     void recomputeRegression();
 
+    mutable QReadWriteLock m_lock;
     QElapsedTimer m_clock;
     QVector<int64_t> m_rttWindow;
     QVector<RegressionPoint> m_points;
