@@ -1,10 +1,13 @@
 #pragma once
 
+#include <QList>
 #include <QObject>
 #include <QString>
 #include <QUrl>
 
 #include <memory>
+
+class QNetworkConfigurationManager;
 
 namespace ma {
 
@@ -52,6 +55,7 @@ class AppController : public QObject
     Q_PROPERTY(QString pendingTlsFingerprint READ pendingTlsFingerprint NOTIFY pendingTlsChanged)
     Q_PROPERTY(QString pendingTlsSubject READ pendingTlsSubject NOTIFY pendingTlsChanged)
     Q_PROPERTY(QString pendingTlsErrorSummary READ pendingTlsErrorSummary NOTIFY pendingTlsChanged)
+    Q_PROPERTY(qint64 artworkCacheBytes READ artworkCacheBytes NOTIFY artworkCacheBytesChanged)
 
 public:
     explicit AppController(QObject *parent = nullptr);
@@ -105,8 +109,10 @@ public:
     Q_INVOKABLE QString artworkImageSource(const QString &imageKey) const;
     Q_INVOKABLE QString cachedArtworkFileUrl(const QString &imageKey) const;
     Q_INVOKABLE qint64 artworkCacheBytes() const;
+    Q_INVOKABLE void refreshArtworkCacheBytes();
     Q_INVOKABLE void clearArtworkCache();
     Q_INVOKABLE void clearTrustedCertificates();
+    Q_INVOKABLE bool isCleartextRemoteUrl(const QString &rawUrl) const;
     Q_INVOKABLE void toggleFavorite(const QString &uri,
                                     const QString &mediaType,
                                     const QString &libraryItemId,
@@ -128,6 +134,7 @@ signals:
     void authenticationFailed(const QString &reason);
     void actionNotification(const QString &message);
     void sendspinSettingsChanged();
+    void artworkCacheBytesChanged();
 
 private slots:
     void onClientStateChanged();
@@ -138,13 +145,17 @@ private slots:
                         const QString &sha256Fingerprint,
                         const QString &subjectInfo,
                         const QString &errorSummary);
+    void onArtworkCacheBytesComputed(qint64 bytes);
 
 private:
     void setBusy(bool busy);
     void setStatusText(const QString &text);
     void setErrorMessage(const QString &error);
     void startWsConnection(const QUrl &baseUrl, const QString &token, bool persistOnSuccess);
+    void advanceTlsPromptQueue();
+    void clearPendingSecrets();
 
+    std::unique_ptr<QNetworkConfigurationManager> m_netConfig;
     std::unique_ptr<SettingsStore> m_settings;
     std::unique_ptr<SecretStore> m_secrets;
     std::unique_ptr<MdnsDiscovery> m_discovery;
@@ -166,6 +177,15 @@ private:
     QString m_serverUrl;
     QString m_statusText;
     QString m_errorMessage;
+
+    struct PendingTlsPrompt {
+        QString hostPort;
+        QString fingerprint;
+        QString subject;
+        QString errorSummary;
+    };
+    QList<PendingTlsPrompt> m_tlsQueue;
+    qint64 m_cachedArtworkBytes = 0;
 
     QString m_pendingTlsHostPort;
     QString m_pendingTlsFingerprint;

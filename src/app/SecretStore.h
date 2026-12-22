@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QList>
 #include <QObject>
 #include <QString>
 
@@ -56,6 +57,8 @@ private:
 
     std::unique_ptr<Sailfish::Secrets::SecretManager> m_manager;
     bool m_collectionReady = false;
+    bool m_creatingCollection = false;
+    QList<BoolCallback> m_pendingCollectionCallbacks;
 };
 
 } // namespace ma

@@ -94,6 +94,7 @@ signals:
     void stateChanged();
     void metaDataChanged();
     void positionChanged();
+    void commandError(const QString &error);
 
 private slots:
     void onActiveMediaChanged();

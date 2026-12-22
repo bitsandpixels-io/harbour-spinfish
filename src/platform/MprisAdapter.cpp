@@ -164,9 +164,15 @@ void MprisAdapter::handlePlay()
     }
     const QString qid = m_players->activeQueueId();
     if (!qid.isEmpty()) {
+        QPointer<MprisAdapter> guard(this);
         m_client->sendCommand(QStringLiteral("player_queues/play"),
                               QJsonObject{{QStringLiteral("queue_id"), qid}},
-                              nullptr);
+                              this,
+                              [guard](const QJsonValue &, const QString &err) {
+            if (guard && !err.isEmpty()) {
+                emit guard->commandError(err);
+            }
+        });
     } else if (!m_players->activeIsPlaying()) {
         m_players->playPause();
     }
@@ -179,9 +185,15 @@ void MprisAdapter::handlePause()
     }
     const QString qid = m_players->activeQueueId();
     if (!qid.isEmpty()) {
+        QPointer<MprisAdapter> guard(this);
         m_client->sendCommand(QStringLiteral("player_queues/pause"),
                               QJsonObject{{QStringLiteral("queue_id"), qid}},
-                              nullptr);
+                              this,
+                              [guard](const QJsonValue &, const QString &err) {
+            if (guard && !err.isEmpty()) {
+                emit guard->commandError(err);
+            }
+        });
     } else if (m_players->activeIsPlaying()) {
         m_players->playPause();
     }
@@ -242,7 +254,13 @@ void MprisAdapter::handleShuffle(bool shuffle)
     QJsonObject args;
     args.insert(QStringLiteral("queue_id"), qid);
     args.insert(QStringLiteral("shuffle_enabled"), shuffle);
-    m_client->sendCommand(QStringLiteral("player_queues/shuffle"), args, nullptr);
+    QPointer<MprisAdapter> guard(this);
+    m_client->sendCommand(QStringLiteral("player_queues/shuffle"), args, this,
+                          [guard](const QJsonValue &, const QString &err) {
+        if (guard && !err.isEmpty()) {
+            emit guard->commandError(err);
+        }
+    });
 }
 
 void MprisAdapter::handleLoopStatus(int loopStatus)
@@ -263,7 +281,13 @@ void MprisAdapter::handleLoopStatus(int loopStatus)
     QJsonObject args;
     args.insert(QStringLiteral("queue_id"), qid);
     args.insert(QStringLiteral("repeat_mode"), mode);
-    m_client->sendCommand(QStringLiteral("player_queues/repeat"), args, nullptr);
+    QPointer<MprisAdapter> guard(this);
+    m_client->sendCommand(QStringLiteral("player_queues/repeat"), args, this,
+                          [guard](const QJsonValue &, const QString &err) {
+        if (guard && !err.isEmpty()) {
+            emit guard->commandError(err);
+        }
+    });
 }
 
 void MprisAdapter::handleVolume(double volume)

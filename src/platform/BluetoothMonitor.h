@@ -60,6 +60,7 @@ private:
     QString m_address;
     QString m_iconName;
     bool m_audioPlaying = false;
+    bool m_disconnectHandled = false;
 };
 
 } // namespace ma

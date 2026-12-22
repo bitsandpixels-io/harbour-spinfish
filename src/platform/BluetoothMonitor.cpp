@@ -65,6 +65,9 @@ void BluetoothMonitor::updateDeviceState(bool available,
     m_address = address;
     m_iconName = iconName;
     m_audioPlaying = audioPlaying;
+    if (m_available) {
+        m_disconnectHandled = false;
+    }
     emit stateChanged();
 
     applyOffsetToPlayer();
@@ -79,6 +82,10 @@ void BluetoothMonitor::handleAudioStreamDisconnected()
     if (m_sendspin) {
         m_sendspin->setBluetoothAudioActive(false, 0);
     }
+    if (m_disconnectHandled) {
+        return;
+    }
+    m_disconnectHandled = true;
     if (autoPauseOnDisconnect()) {
         emit autoPauseRequested();
     }

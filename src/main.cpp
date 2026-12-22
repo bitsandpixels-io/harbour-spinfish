@@ -32,7 +32,7 @@ int main(int argc, char *argv[])
 {
     // Match [X-Sailjail] OrganizationName and ApplicationName in .desktop before
     // any QStandardPaths or Sailfish.Secrets calls.
-    QCoreApplication::setOrganizationName(QStringLiteral("harbour-music-assistant"));
+    QCoreApplication::setOrganizationName(QStringLiteral("org.musicassistant"));
     QCoreApplication::setApplicationName(QStringLiteral("harbour-music-assistant"));
 
     qmlRegisterUncreatableType<ma::IMaTransport>("harbour.musicassistant", 1, 0, "IMaTransport",
@@ -58,13 +58,19 @@ int main(int argc, char *argv[])
     qmlRegisterType<ma::SearchModel>("harbour.musicassistant", 1, 0, "SearchModel");
     qmlRegisterType<ma::MediaDetailModel>("harbour.musicassistant", 1, 0, "MediaDetailModel");
 
+    // SailfishApp::application() loads translations/<appname>-<locale>.qm
+    // from the application data directory for QLocale::system().
     std::unique_ptr<QGuiApplication> app(SailfishApp::application(argc, argv));
-    std::unique_ptr<QQuickView> view(SailfishApp::createView());
 
     ma::AppController controller;
+    std::unique_ptr<QQuickView> view(SailfishApp::createView());
+
     // QQmlEngine takes ownership of MaImageProvider.
     auto *imageProvider = new ma::MaImageProvider(controller.httpClient());
     controller.setImageProvider(imageProvider);
+    QObject::connect(view->engine(), &QObject::destroyed, &controller, [&controller]() {
+        controller.setImageProvider(nullptr);
+    });
     view->engine()->addImageProvider(QStringLiteral("ma"), imageProvider);
 
     view->rootContext()->setContextProperty(QStringLiteral("appController"), &controller);

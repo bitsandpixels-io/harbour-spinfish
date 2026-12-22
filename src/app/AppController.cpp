@@ -15,13 +15,49 @@
 #include "transport/MaImageProvider.h"
 #include "transport/MdnsDiscovery.h"
 
+#include <QHostAddress>
 #include <QJsonObject>
+#include <QNetworkConfigurationManager>
+#include <QPointer>
+#include <QRunnable>
+#include <QThreadPool>
 #include <QUrl>
 
 namespace ma {
 
+namespace {
+
+class CacheSizeRunnable : public QRunnable
+{
+public:
+    explicit CacheSizeRunnable(std::function<void()> fn)
+        : m_fn(std::move(fn))
+    {
+        setAutoDelete(true);
+    }
+
+    void run() override
+    {
+        if (m_fn) {
+            m_fn();
+        }
+    }
+
+private:
+    std::function<void()> m_fn;
+};
+
+void scrubQString(QString &s)
+{
+    s.fill(QChar(0));
+    s.clear();
+}
+
+} // namespace
+
 AppController::AppController(QObject *parent)
     : QObject(parent)
+    , m_netConfig(new QNetworkConfigurationManager(this))
     , m_settings(new SettingsStore(this))
     , m_secrets(new SecretStore(this))
     , m_discovery(new MdnsDiscovery(this))
@@ -37,6 +73,14 @@ AppController::AppController(QObject *parent)
 {
     connect(m_playerModel.get(), &PlayerListModel::commandError,
             this, &AppController::actionNotification);
+    connect(m_mprisAdapter.get(), &MprisAdapter::commandError,
+            this, &AppController::actionNotification);
+    connect(m_sendspinPlayer.get(), &SendspinPlayer::errorOccurred,
+            this, &AppController::actionNotification);
+    connect(m_netConfig.get(), &QNetworkConfigurationManager::onlineStateChanged,
+            m_wsTransport.get(), &DirectWsTransport::onOnlineStateChanged);
+    connect(m_netConfig.get(), &QNetworkConfigurationManager::onlineStateChanged,
+            m_sendspinPlayer.get(), &SendspinPlayer::onOnlineStateChanged);
     connect(m_sendspinPlayer.get(), &SendspinPlayer::playbackStateChanged,
             this, [this]() {
         m_keepAlive->setActive(m_sendspinPlayer->playing());
@@ -64,12 +108,18 @@ AppController::AppController(QObject *parent)
             this, &AppController::onUntrustedTls);
 }
 
-AppController::~AppController() = default;
+AppController::~AppController()
+{
+    clearPendingSecrets();
+}
 
 void AppController::setImageProvider(MaImageProvider *provider)
 {
     m_imageProvider = provider;
     m_mprisAdapter->setImageProvider(provider);
+    if (provider) {
+        refreshArtworkCacheBytes();
+    }
 }
 
 MaHttpClient *AppController::httpClient() const
@@ -166,8 +216,12 @@ int AppController::bufferMs() const
 
 void AppController::setBufferMs(int ms)
 {
-    if (m_settings->bufferMs() != ms) {
-        m_settings->setBufferMs(ms);
+    const int clamped = qBound(80, ms, 2000);
+    if (m_settings->bufferMs() != clamped) {
+        m_settings->setBufferMs(clamped);
+        if (m_sendspinPlayer) {
+            m_sendspinPlayer->updateBufferTargetMs(clamped);
+        }
         emit sendspinSettingsChanged();
     }
 }
@@ -257,7 +311,7 @@ QUrl AppController::normalizeServerUrl(const QString &rawUrl)
         trimmed.prepend(QStringLiteral("http://"));
     }
     QUrl url(trimmed);
-    if (!url.isValid() || url.host().isEmpty()) {
+    if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty()) {
         return QUrl();
     }
     const QString scheme = url.scheme().toLower();
@@ -265,8 +319,45 @@ QUrl AppController::normalizeServerUrl(const QString &rawUrl)
         url.setScheme(QStringLiteral("http"));
     } else if (scheme == QLatin1String("wss")) {
         url.setScheme(QStringLiteral("https"));
+    } else if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) {
+        return QUrl();
     }
     return url;
+}
+
+bool AppController::isCleartextRemoteUrl(const QString &rawUrl) const
+{
+    const QUrl url = normalizeServerUrl(rawUrl);
+    if (!url.isValid() || url.scheme().toLower() != QLatin1String("http")) {
+        return false;
+    }
+    const QString host = url.host().trimmed().toLower();
+    if (host == QLatin1String("localhost") || host.endsWith(QLatin1String(".local"))) {
+        return false;
+    }
+    const QHostAddress addr(host);
+    if (addr.isNull()) {
+        // Non-local domain name over plain HTTP
+        return true;
+    }
+    if (addr.isLoopback()) {
+        return false;
+    }
+    if (addr.protocol() == QAbstractSocket::IPv4Protocol) {
+        const quint32 ip = addr.toIPv4Address();
+        if ((ip & 0xFF000000U) == 0x0A000000U) return false; // 10.0.0.0/8
+        if ((ip & 0xFFF00000U) == 0xAC100000U) return false; // 172.16.0.0/12
+        if ((ip & 0xFFFF0000U) == 0xC0A80000U) return false; // 192.168.0.0/16
+        if ((ip & 0xFFFF0000U) == 0xA9FE0000U) return false; // 169.254.0.0/16
+        return true;
+    }
+    if (addr.protocol() == QAbstractSocket::IPv6Protocol) {
+        const Q_IPV6ADDR b = addr.toIPv6Address();
+        if ((b[0] & 0xFE) == 0xFC) return false; // fc00::/7 ULA
+        if (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) return false; // fe80::/10 link-local
+        return true;
+    }
+    return true;
 }
 
 void AppController::initialize()
@@ -280,26 +371,33 @@ void AppController::initialize()
 
     m_discovery->startDiscovery();
     setBusy(true);
-    setStatusText(QStringLiteral("Checking saved credentials..."));
+    setStatusText(tr("Checking saved credentials..."));
 
-    m_secrets->loadCredentials([this](const QString &savedUrl,
-                                      const QString &savedToken,
-                                      const QString &error) {
-        Q_UNUSED(error)
-        const QString effectiveUrl = !savedUrl.isEmpty() ? savedUrl : m_settings->serverUrl();
+    QPointer<AppController> guard(this);
+    m_secrets->loadCredentials([guard](const QString &savedUrl,
+                                       const QString &savedToken,
+                                       const QString &error) {
+        if (!guard) {
+            return;
+        }
+        if (!error.isEmpty()) {
+            guard->setErrorMessage(error);
+            emit guard->actionNotification(error);
+        }
+        const QString effectiveUrl = !savedUrl.isEmpty() ? savedUrl : guard->m_settings->serverUrl();
         if (!effectiveUrl.isEmpty()) {
-            m_serverUrl = effectiveUrl;
-            emit serverInfoChanged();
+            guard->m_serverUrl = effectiveUrl;
+            emit guard->serverInfoChanged();
         }
         if (!effectiveUrl.isEmpty() && !savedToken.isEmpty()) {
             const QUrl baseUrl = normalizeServerUrl(effectiveUrl);
             if (baseUrl.isValid()) {
-                startWsConnection(baseUrl, savedToken, false);
+                guard->startWsConnection(baseUrl, savedToken, false);
                 return;
             }
         }
-        setBusy(false);
-        setStatusText(QString());
+        guard->setBusy(false);
+        guard->setStatusText(QString());
     });
 }
 
@@ -309,11 +407,11 @@ void AppController::connectWithCredentials(const QString &rawUrl,
 {
     const QUrl baseUrl = normalizeServerUrl(rawUrl);
     if (!baseUrl.isValid()) {
-        setErrorMessage(QStringLiteral("Please enter a valid server URL."));
+        setErrorMessage(tr("Please enter a valid http(s) server URL."));
         return;
     }
     if (username.trimmed().isEmpty() || password.isEmpty()) {
-        setErrorMessage(QStringLiteral("Please enter both username and password."));
+        setErrorMessage(tr("Please enter both username and password."));
         return;
     }
 
@@ -321,25 +419,31 @@ void AppController::connectWithCredentials(const QString &rawUrl,
     emit serverInfoChanged();
     setErrorMessage(QString());
     setBusy(true);
-    setStatusText(QStringLiteral("Signing in..."));
+    setStatusText(tr("Signing in..."));
 
     m_pendingRetryMode = PendingRetryMode::PasswordLogin;
     m_pendingRetryUrl = baseUrl;
     m_pendingRetryUser = username.trimmed();
     m_pendingRetryPassword = password;
-    m_pendingRetryToken.clear();
+    scrubQString(m_pendingRetryToken);
 
+    QPointer<AppController> guard(this);
     m_httpClient->login(baseUrl, m_pendingRetryUser, password,
-                        [this, baseUrl](const QString &token, const QString &error) {
-        if (!error.isEmpty()) {
-            setBusy(false);
-            setStatusText(QString());
-            setErrorMessage(error);
+                        [guard, baseUrl](const QString &token, const QString &error) {
+        if (!guard) {
             return;
         }
-        m_pendingRetryMode = PendingRetryMode::None;
-        m_pendingRetryPassword.clear();
-        startWsConnection(baseUrl, token, true);
+        if (!error.isEmpty()) {
+            if (guard->m_pendingTlsHostPort.isEmpty()) {
+                guard->clearPendingSecrets();
+            }
+            guard->setBusy(false);
+            guard->setStatusText(QString());
+            guard->setErrorMessage(error);
+            return;
+        }
+        guard->clearPendingSecrets();
+        guard->startWsConnection(baseUrl, token, true);
     });
 }
 
@@ -347,12 +451,12 @@ void AppController::connectWithToken(const QString &rawUrl, const QString &token
 {
     const QUrl baseUrl = normalizeServerUrl(rawUrl);
     if (!baseUrl.isValid()) {
-        setErrorMessage(QStringLiteral("Please enter a valid server URL."));
+        setErrorMessage(tr("Please enter a valid http(s) server URL."));
         return;
     }
     const QString trimmedToken = token.trimmed();
     if (trimmedToken.isEmpty()) {
-        setErrorMessage(QStringLiteral("Please enter an access token."));
+        setErrorMessage(tr("Please enter an access token."));
         return;
     }
 
@@ -360,13 +464,13 @@ void AppController::connectWithToken(const QString &rawUrl, const QString &token
     emit serverInfoChanged();
     setErrorMessage(QString());
     setBusy(true);
-    setStatusText(QStringLiteral("Connecting..."));
+    setStatusText(tr("Connecting..."));
 
     m_pendingRetryMode = PendingRetryMode::TokenConnect;
     m_pendingRetryUrl = baseUrl;
     m_pendingRetryToken = trimmedToken;
     m_pendingRetryUser.clear();
-    m_pendingRetryPassword.clear();
+    scrubQString(m_pendingRetryPassword);
 
     startWsConnection(baseUrl, trimmedToken, true);
 }
@@ -380,14 +484,15 @@ void AppController::startWsConnection(const QUrl &baseUrl, const QString &token,
     }
     setBusy(true);
     setErrorMessage(QString());
-    setStatusText(QStringLiteral("Connecting to %1...").arg(baseUrl.host()));
+    setStatusText(tr("Connecting to %1...").arg(baseUrl.host()));
     m_maClient->connectAndAuthenticate(baseUrl, token);
 }
 
 void AppController::trustPendingCertificate()
 {
-    if (!m_pendingTlsHostPort.isEmpty() && !m_pendingTlsFingerprint.isEmpty()) {
-        m_settings->setTrustedCertFingerprint(m_pendingTlsHostPort, m_pendingTlsFingerprint);
+    const QString acceptedHostPort = m_pendingTlsHostPort;
+    if (!acceptedHostPort.isEmpty() && !m_pendingTlsFingerprint.isEmpty()) {
+        m_settings->setTrustedCertFingerprint(acceptedHostPort, m_pendingTlsFingerprint);
     }
     const PendingRetryMode mode = m_pendingRetryMode;
     const QUrl url = m_pendingRetryUrl;
@@ -405,14 +510,17 @@ void AppController::trustPendingCertificate()
         connectWithCredentials(url.toString(), user, password);
     } else if (mode == PendingRetryMode::TokenConnect) {
         connectWithToken(url.toString(), token);
+    } else if (m_connected && m_sendspinPlayer) {
+        m_sendspinPlayer->reconnect();
     }
+
+    advanceTlsPromptQueue();
 }
 
 void AppController::rejectPendingCertificate()
 {
-    m_pendingRetryMode = PendingRetryMode::None;
-    m_pendingRetryPassword.clear();
-    m_pendingRetryToken.clear();
+    clearPendingSecrets();
+    m_tlsQueue.clear();
     m_pendingTlsHostPort.clear();
     m_pendingTlsFingerprint.clear();
     m_pendingTlsSubject.clear();
@@ -421,11 +529,19 @@ void AppController::rejectPendingCertificate()
 
     setBusy(false);
     setStatusText(QString());
-    setErrorMessage(QStringLiteral("TLS certificate rejected."));
+    setErrorMessage(tr("TLS certificate rejected."));
 }
 
 void AppController::disconnectAndLogout()
 {
+    clearPendingSecrets();
+    m_tlsQueue.clear();
+    m_pendingTlsHostPort.clear();
+    m_pendingTlsFingerprint.clear();
+    m_pendingTlsSubject.clear();
+    m_pendingTlsErrorSummary.clear();
+    emit pendingTlsChanged();
+
     m_sendspinPlayer->disconnectSession();
     m_keepAlive->setActive(false);
     m_maClient->disconnectFromServer();
@@ -433,7 +549,16 @@ void AppController::disconnectAndLogout()
     if (m_imageProvider) {
         m_imageProvider->setServerConfig(QUrl(), QString());
     }
-    m_secrets->clearCredentials([](bool, const QString &) {});
+    QPointer<AppController> guard(this);
+    m_secrets->clearCredentials([guard](bool ok, const QString &err) {
+        if (!guard) {
+            return;
+        }
+        if (!ok && !err.isEmpty()) {
+            emit guard->actionNotification(
+                tr("Failed to clear saved credentials: %1").arg(err));
+        }
+    });
     if (m_connected) {
         m_connected = false;
         emit connectedChanged();
@@ -458,20 +583,52 @@ QString AppController::cachedArtworkFileUrl(const QString &imageKey) const
 
 qint64 AppController::artworkCacheBytes() const
 {
-    return m_imageProvider ? m_imageProvider->cacheUsageBytes() : 0;
+    return m_cachedArtworkBytes;
+}
+
+void AppController::refreshArtworkCacheBytes()
+{
+    if (!m_imageProvider) {
+        return;
+    }
+    MaImageProvider *provider = m_imageProvider;
+    QPointer<AppController> guard(this);
+    QThreadPool::globalInstance()->start(new CacheSizeRunnable([guard, provider]() {
+        if (!guard || guard->m_imageProvider != provider) {
+            return;
+        }
+        const qint64 bytes = provider->cacheUsageBytes();
+        QMetaObject::invokeMethod(guard,
+                                  "onArtworkCacheBytesComputed",
+                                  Qt::QueuedConnection,
+                                  Q_ARG(qint64, bytes));
+    }));
+}
+
+void AppController::onArtworkCacheBytesComputed(qint64 bytes)
+{
+    if (m_cachedArtworkBytes == bytes) {
+        return;
+    }
+    m_cachedArtworkBytes = bytes;
+    emit artworkCacheBytesChanged();
 }
 
 void AppController::clearArtworkCache()
 {
     if (m_imageProvider) {
         m_imageProvider->clearCache();
+        if (m_cachedArtworkBytes != 0) {
+            m_cachedArtworkBytes = 0;
+            emit artworkCacheBytesChanged();
+        }
     }
 }
 
 void AppController::clearTrustedCertificates()
 {
     m_settings->clearAllTrustedCerts();
-    emit actionNotification(QStringLiteral("Trusted TLS certificates cleared."));
+    emit actionNotification(tr("Trusted TLS certificates cleared."));
 }
 
 void AppController::toggleFavorite(const QString &uri,
@@ -486,16 +643,17 @@ void AppController::toggleFavorite(const QString &uri,
     if (currentlyFavorite) {
         const QString libId = !libraryItemId.isEmpty() ? libraryItemId : itemId;
         if (mediaType.isEmpty() || libId.isEmpty()) {
-            emit actionNotification(QStringLiteral("Cannot remove favorite: missing library item ID"));
+            emit actionNotification(tr("Cannot remove favorite: missing library item ID"));
             return;
         }
         QJsonObject args;
         args.insert(QStringLiteral("media_type"), mediaType);
         args.insert(QStringLiteral("library_item_id"), libId);
-        m_maClient->sendCommand(QStringLiteral("music/favorites/remove_item"), args,
-                                [this](const QJsonValue &, const QString &err) {
-            if (!err.isEmpty()) {
-                emit actionNotification(err);
+        QPointer<AppController> guard(this);
+        m_maClient->sendCommand(QStringLiteral("music/favorites/remove_item"), args, this,
+                                [guard](const QJsonValue &, const QString &err) {
+            if (guard && !err.isEmpty()) {
+                emit guard->actionNotification(err);
             }
         });
     } else {
@@ -504,10 +662,11 @@ void AppController::toggleFavorite(const QString &uri,
         }
         QJsonObject args;
         args.insert(QStringLiteral("item"), uri);
-        m_maClient->sendCommand(QStringLiteral("music/favorites/add_item"), args,
-                                [this](const QJsonValue &, const QString &err) {
-            if (!err.isEmpty()) {
-                emit actionNotification(err);
+        QPointer<AppController> guard(this);
+        m_maClient->sendCommand(QStringLiteral("music/favorites/add_item"), args, this,
+                                [guard](const QJsonValue &, const QString &err) {
+            if (guard && !err.isEmpty()) {
+                emit guard->actionNotification(err);
             }
         });
     }
@@ -523,17 +682,17 @@ void AppController::onClientStateChanged()
     const MaClient::ClientState st = m_maClient->state();
     switch (st) {
     case MaClient::ClientState::Connecting:
-        setStatusText(QStringLiteral("Connecting WebSocket..."));
+        setStatusText(tr("Connecting WebSocket..."));
         break;
     case MaClient::ClientState::Authenticating:
-        setStatusText(QStringLiteral("Authenticating..."));
+        setStatusText(tr("Authenticating..."));
         break;
     case MaClient::ClientState::CheckingServerInfo:
-        setStatusText(QStringLiteral("Verifying server schema..."));
+        setStatusText(tr("Verifying server schema..."));
         break;
     case MaClient::ClientState::Ready:
         setBusy(false);
-        setStatusText(QStringLiteral("Connected"));
+        setStatusText(tr("Connected"));
         break;
     case MaClient::ClientState::Disconnected:
         if (m_connected) {
@@ -560,15 +719,22 @@ void AppController::onAuthenticated(const QJsonObject &serverInfo)
 {
     Q_UNUSED(serverInfo)
     m_discovery->stopDiscovery();
-    m_pendingRetryMode = PendingRetryMode::None;
-    m_pendingRetryPassword.clear();
-    m_pendingRetryToken.clear();
+    clearPendingSecrets();
 
     if (m_persistPendingToken) {
         m_persistPendingToken = false;
+        QPointer<AppController> guard(this);
         m_secrets->saveCredentials(m_maClient->serverBaseUrl().toString(),
                                    m_maClient->accessToken(),
-                                   [](bool, const QString &) {});
+                                   [guard](bool ok, const QString &err) {
+            if (!guard) {
+                return;
+            }
+            if (!ok && !err.isEmpty()) {
+                emit guard->actionNotification(
+                    tr("Failed to persist login credentials: %1").arg(err));
+            }
+        });
     }
 
     if (!m_connected) {
@@ -578,7 +744,7 @@ void AppController::onAuthenticated(const QJsonObject &serverInfo)
     m_sendspinPlayer->setServerEndpoint(m_maClient->serverBaseUrl(), m_maClient->accessToken());
     setBusy(false);
     setErrorMessage(QString());
-    setStatusText(QStringLiteral("Connected"));
+    setStatusText(tr("Connected"));
     emit serverInfoChanged();
     emit authenticationSucceeded();
 }
@@ -586,7 +752,7 @@ void AppController::onAuthenticated(const QJsonObject &serverInfo)
 void AppController::onAuthenticationFailed(const QString &reason)
 {
     m_persistPendingToken = false;
-    m_pendingRetryMode = PendingRetryMode::None;
+    clearPendingSecrets();
     setBusy(false);
     setStatusText(QString());
     setErrorMessage(reason);
@@ -596,8 +762,8 @@ void AppController::onAuthenticationFailed(const QString &reason)
 void AppController::onSchemaTooOld(int actualVersion, int requiredVersion)
 {
     m_persistPendingToken = false;
-    m_pendingRetryMode = PendingRetryMode::None;
-    const QString msg = QStringLiteral("Music Assistant server schema v%1 is too old (requires v%2+).")
+    clearPendingSecrets();
+    const QString msg = tr("Music Assistant server schema v%1 is too old (requires v%2+).")
                             .arg(actualVersion)
                             .arg(requiredVersion);
     setBusy(false);
@@ -611,6 +777,19 @@ void AppController::onUntrustedTls(const QString &hostPort,
                                    const QString &subjectInfo,
                                    const QString &errorSummary)
 {
+    if (!m_pendingTlsHostPort.isEmpty()) {
+        if (m_pendingTlsHostPort == hostPort) {
+            return;
+        }
+        for (const PendingTlsPrompt &queued : m_tlsQueue) {
+            if (queued.hostPort == hostPort) {
+                return;
+            }
+        }
+        m_tlsQueue.append(PendingTlsPrompt{hostPort, sha256Fingerprint, subjectInfo, errorSummary});
+        return;
+    }
+
     m_pendingTlsHostPort = hostPort;
     m_pendingTlsFingerprint = sha256Fingerprint;
     m_pendingTlsSubject = subjectInfo;
@@ -620,6 +799,29 @@ void AppController::onUntrustedTls(const QString &hostPort,
     setBusy(false);
     setStatusText(QString());
     emit tlsPromptRequested();
+}
+
+void AppController::advanceTlsPromptQueue()
+{
+    if (!m_pendingTlsHostPort.isEmpty() || m_tlsQueue.isEmpty()) {
+        return;
+    }
+    const PendingTlsPrompt next = m_tlsQueue.takeFirst();
+    m_pendingTlsHostPort = next.hostPort;
+    m_pendingTlsFingerprint = next.fingerprint;
+    m_pendingTlsSubject = next.subject;
+    m_pendingTlsErrorSummary = next.errorSummary;
+    emit pendingTlsChanged();
+    emit tlsPromptRequested();
+}
+
+void AppController::clearPendingSecrets()
+{
+    m_pendingRetryMode = PendingRetryMode::None;
+    m_pendingRetryUrl = QUrl();
+    m_pendingRetryUser.clear();
+    scrubQString(m_pendingRetryPassword);
+    scrubQString(m_pendingRetryToken);
 }
 
 void AppController::setBusy(bool busy)

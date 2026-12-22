@@ -42,6 +42,12 @@ void SecretStore::ensureCollection(BoolCallback callback)
         return;
     }
 
+    m_pendingCollectionCallbacks.append(std::move(callback));
+    if (m_creatingCollection) {
+        return;
+    }
+    m_creatingCollection = true;
+
     auto *req = new CreateCollectionRequest(this);
     req->setManager(m_manager.get());
     req->setCollectionLockType(CreateCollectionRequest::DeviceLock);
@@ -54,7 +60,7 @@ void SecretStore::ensureCollection(BoolCallback callback)
     req->setUserInteractionMode(SecretManager::SystemInteraction);
 
     QPointer<SecretStore> guard(this);
-    connect(req, &Request::statusChanged, this, [guard, req, callback]() {
+    connect(req, &Request::statusChanged, this, [guard, req]() {
         if (req->status() != Request::Finished) {
             return;
         }
@@ -63,16 +69,25 @@ void SecretStore::ensureCollection(BoolCallback callback)
         if (!guard) {
             return;
         }
-        if (res.code() == Result::Succeeded
-            || res.errorCode() == Result::CollectionAlreadyExistsError) {
+        guard->m_creatingCollection = false;
+        const bool ok = (res.code() == Result::Succeeded
+                         || res.errorCode() == Result::CollectionAlreadyExistsError);
+        if (ok) {
             guard->m_collectionReady = true;
-            callback(true, QString());
-            return;
         }
-        callback(false, res.errorMessage().isEmpty()
-                            ? QStringLiteral("Failed to initialize Sailfish Secrets collection (%1)")
-                                  .arg(static_cast<int>(res.errorCode()))
-                            : res.errorMessage());
+        const QString errMsg = ok
+                                   ? QString()
+                                   : (res.errorMessage().isEmpty()
+                                          ? tr("Failed to initialize Sailfish Secrets collection (%1)")
+                                                .arg(static_cast<int>(res.errorCode()))
+                                          : res.errorMessage());
+        const QList<BoolCallback> callbacks = guard->m_pendingCollectionCallbacks;
+        guard->m_pendingCollectionCallbacks.clear();
+        for (const BoolCallback &cb : callbacks) {
+            if (cb) {
+                cb(ok, errMsg);
+            }
+        }
     });
     req->startRequest();
 }
@@ -136,7 +151,7 @@ void SecretStore::storeSecretInternal(const QString &key,
             return;
         }
         callback(false, res.errorMessage().isEmpty()
-                            ? QStringLiteral("Failed to store secret '%1' (%2)")
+                            ? tr("Failed to store secret '%1' (%2)")
                                   .arg(key)
                                   .arg(static_cast<int>(res.errorCode()))
                             : res.errorMessage());
@@ -173,7 +188,7 @@ void SecretStore::loadSecret(const QString &key, ReadCallback callback)
             return;
         }
         callback(QByteArray(), false, res.errorMessage().isEmpty()
-                                          ? QStringLiteral("Failed to load secret '%1' (%2)")
+                                          ? tr("Failed to load secret '%1' (%2)")
                                                 .arg(key)
                                                 .arg(static_cast<int>(res.errorCode()))
                                           : res.errorMessage());
@@ -206,7 +221,7 @@ void SecretStore::deleteSecret(const QString &key, BoolCallback callback)
             return;
         }
         callback(false, res.errorMessage().isEmpty()
-                            ? QStringLiteral("Failed to delete secret '%1' (%2)")
+                            ? tr("Failed to delete secret '%1' (%2)")
                                   .arg(key)
                                   .arg(static_cast<int>(res.errorCode()))
                             : res.errorMessage());
