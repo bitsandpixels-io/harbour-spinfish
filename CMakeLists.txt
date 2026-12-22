@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 project(harbour-music-assistant VERSION 0.1.0 LANGUAGES C CXX)
 
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -21,7 +25,7 @@ find_package(Qt5 COMPONENTS
     WebSockets
     Multimedia
     DBus
-    Concurrent
+    LinguistTools
     REQUIRED
 )
 
@@ -41,6 +45,11 @@ set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm")
+    # Sailfish armv7hl targets compile unconditionally with -mfpu=neon; avoid
+    # runtime /proc/cpuinfo fallback under Sailjail.
+    set(OPUS_PRESUME_NEON ON CACHE BOOL "" FORCE)
+endif()
 add_subdirectory(third_party/opus EXCLUDE_FROM_ALL)
 set_target_properties(opus PROPERTIES POSITION_INDEPENDENT_CODE ON)
 set(BUILD_SHARED_LIBS "${_saved_build_shared}" CACHE BOOL "" FORCE)
@@ -49,8 +58,6 @@ set(BUILD_TESTING "${_saved_build_testing}" CACHE BOOL "" FORCE)
 add_library(harbour_ma_core STATIC
     src/app/AppController.h
     src/app/AppController.cpp
-    src/app/PlatformProbe.h
-    src/app/PlatformProbe.cpp
     src/app/SecretStore.h
     src/app/SecretStore.cpp
     src/app/SettingsStore.h
@@ -125,7 +132,6 @@ target_link_libraries(harbour_ma_core PUBLIC
     Qt5::WebSockets
     Qt5::Multimedia
     Qt5::DBus
-    Qt5::Concurrent
     opus
     ${KEEPALIVE_LDFLAGS}
     ${SAILFISH_SECRETS_LDFLAGS}
@@ -135,14 +141,47 @@ target_link_libraries(harbour_ma_core PUBLIC
 target_compile_options(harbour_ma_core PRIVATE
     -Wall
     -Wextra
+    -fstack-protector-strong
 )
+target_compile_definitions(harbour_ma_core PRIVATE
+    $<$<NOT:$<CONFIG:Debug>>:_FORTIFY_SOURCE=2>
+)
+
+file(GLOB TS_FILES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/translations/${PROJECT_NAME}-*.ts"
+)
+set_source_files_properties(${TS_FILES} PROPERTIES
+    OUTPUT_LOCATION "${CMAKE_CURRENT_BINARY_DIR}/translations"
+)
+qt5_add_translation(QM_FILES ${TS_FILES})
+
+if(TARGET Qt5::lupdate)
+    add_custom_target(update_translations
+        COMMAND Qt5::lupdate -noobsolete -locations relative
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "${CMAKE_CURRENT_SOURCE_DIR}/qml"
+            -ts "${CMAKE_CURRENT_SOURCE_DIR}/translations/${PROJECT_NAME}.ts" ${TS_FILES}
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        COMMENT "Updating translation source files (.ts) with lupdate"
+        VERBATIM
+    )
+endif()
 
 add_executable(${PROJECT_NAME}
     src/main.cpp
+    ${QM_FILES}
 )
 
+target_compile_options(${PROJECT_NAME} PRIVATE
+    -fstack-protector-strong
+)
 target_compile_definitions(${PROJECT_NAME} PRIVATE
-    $<$<OR:$<CONFIG:Debug>,$<CONFIG:RelWithDebInfo>>:QT_QML_DEBUG>
+    $<$<CONFIG:Debug>:QT_QML_DEBUG>
+    $<$<NOT:$<CONFIG:Debug>>:_FORTIFY_SOURCE=2>
+)
+target_link_options(${PROJECT_NAME} PRIVATE
+    -Wl,-z,relro,-z,now
+    -Wl,-z,noexecstack
 )
 
 target_include_directories(${PROJECT_NAME} PRIVATE
@@ -160,8 +199,18 @@ install(TARGETS ${PROJECT_NAME}
 install(DIRECTORY qml
     DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${PROJECT_NAME}
 )
+install(FILES ${QM_FILES}
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${PROJECT_NAME}/translations
+)
 install(FILES ${PROJECT_NAME}.desktop
     DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/applications
+)
+install(FILES LICENSE
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${PROJECT_NAME}
+)
+install(FILES third_party/opus/COPYING
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${PROJECT_NAME}
+    RENAME LICENSE.opus
 )
 foreach(_icon_size 86x86 108x108 128x128 172x172)
     install(FILES icons/${_icon_size}/${PROJECT_NAME}.png
