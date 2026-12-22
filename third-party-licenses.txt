@@ -1,0 +1,157 @@
+Third-Party Licenses and Notices
+================================
+
+harbour-music-assistant is licensed under the MIT License (see LICENSE).
+This file lists the licenses and copyright notices of third-party dependencies
+used by harbour-music-assistant.
+
+--------------------------------------------------------------------------------
+1. Bundled / Statically Linked Third-Party Dependencies
+--------------------------------------------------------------------------------
+
+1.1. Opus (libopus)
+Location: third_party/opus/
+License: BSD-3-Clause (with royalty-free patent licenses)
+
+Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,
+                    Jean-Marc Valin, Timothy B. Terriberry,
+                    CSIRO, Gregory Maxwell, Mark Borgerding,
+                    Erik de Castro Lopo, Mozilla, Amazon
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+- Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+- Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+- Neither the name of Internet Society, IETF or IETF Trust, nor the
+names of specific contributors, may be used to endorse or promote
+products derived from this software without specific prior written
+permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OR OTHER
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Opus is subject to the royalty-free patent licenses which are
+specified at:
+
+Xiph.Org Foundation:
+https://datatracker.ietf.org/ipr/1524/
+
+Microsoft Corporation:
+https://datatracker.ietf.org/ipr/1914/
+
+Skype Limited:
+https://datatracker.ietf.org/ipr/1602/
+
+Broadcom Corporation:
+https://datatracker.ietf.org/ipr/1526/
+
+--------------------------------------------------------------------------------
+
+1.2. dr_flac (v0.13.5)
+Location: third_party/dr_flac/dr_flac.h
+Source: https://github.com/mackron/dr_libs
+License: Choice of Public Domain (Unlicense) or MIT-0 (MIT No Attribution)
+
+This software is available as a choice of the following licenses. Choose
+whichever you prefer.
+
+===============================================================================
+ALTERNATIVE 1 - Public Domain (www.unlicense.org)
+===============================================================================
+This is free and unencumbered software released into the public domain.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or distribute this
+software, either in source code form or as a compiled binary, for any purpose,
+commercial or non-commercial, and by any means.
+
+In jurisdictions that recognize copyright laws, the author or authors of this
+software dedicate any and all copyright interest in the software to the public
+domain. We make this dedication for the benefit of the public at large and to
+the detriment of our heirs and successors. We intend this dedication to be an
+overt act of relinquishment in perpetuity of all present and future rights to
+this software under copyright law.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+For more information, please refer to <http://unlicense.org/>
+
+===============================================================================
+ALTERNATIVE 2 - MIT No Attribution
+===============================================================================
+Copyright 2023 David Reid
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+2. System / Dynamically Linked & QML Runtime Dependencies (Sailfish OS)
+--------------------------------------------------------------------------------
+
+The following components are dynamically linked or loaded at runtime from the
+Sailfish OS environment and are governed by their respective licenses:
+
+- Qt 5 (Qt5Core, Qt5Network, Qt5Gui, Qt5Qml, Qt5Quick, Qt5WebSockets,
+  Qt5Multimedia, Qt5DBus; Qt5Test for unit tests; Qt5LinguistTools build-time)
+  URL: https://www.qt.io/
+  License: (LGPLv2.1 or LGPLv3) with Qt LGPL Exception, or GPLv3, or Qt Commercial
+
+- OpenSSL (libcrypto)
+  URL: https://github.com/sailfishos/openssl/
+  License: Apache License 2.0 (ASL 2.0)
+
+- libsailfishapp
+  URL: https://github.com/sailfishos/libsailfishapp
+  License: GNU Lesser General Public License v2.1 (LGPLv2)
+
+- libkeepalive (nemo-keepalive)
+  URL: https://github.com/sailfishos/nemo-keepalive
+  License: GNU Lesser General Public License v2.1 (LGPLv2)
+
+- Sailfish Secrets (libsailfishsecrets, sailfishsecretsdaemon)
+  URL: https://github.com/sailfishos/sailfish-secrets
+  License: BSD 3-Clause License (Copyright (c) 2017)
+
+- Amber MPRIS (amber-qml-plugin-mpris / Amber.Mpris 1.0)
+  URL: https://github.com/sailfishos/amber-mpris
+  License: GNU Lesser General Public License v2.1 or later (LGPLv2+)
+
+- Sailfish Silica (sailfishsilica-qt5 / Sailfish.Silica 1.0)
+  URL: https://bitbucket.org/jolla/ui-sailfish-silica
+  License: Proprietary
+
+- Sailfish Bluetooth QML Components (sailfish-components-bluetooth-qt5 / Sailfish.Bluetooth 1.0)
+  URL: https://bitbucket.org/jolla/ui-sailfish-components-bluetooth
+  License: Proprietary

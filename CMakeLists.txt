@@ -222,7 +222,7 @@ install(FILES ${QM_FILES}
 install(FILES ${PROJECT_NAME}.desktop
     DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/applications
 )
-install(FILES LICENSE
+install(FILES LICENSE third-party-licenses.txt
     DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${PROJECT_NAME}
 )
 install(FILES third_party/opus/COPYING
