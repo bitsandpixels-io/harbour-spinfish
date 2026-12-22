@@ -1,0 +1,61 @@
+#pragma once
+
+#include <QByteArray>
+#include <QObject>
+#include <QString>
+
+#include <functional>
+#include <memory>
+
+namespace Sailfish {
+namespace Secrets {
+class SecretManager;
+}
+}
+
+namespace ma {
+
+/**
+ * @brief Encrypted credential and key store backed by Sailfish.Secrets.
+ *
+ * Stores the Music Assistant server URL, access token, and Sendspin
+ * cryptographic material inside the "harbour-music-assistant" collection.
+ */
+class SecretStore : public QObject
+{
+    Q_OBJECT
+
+public:
+    static constexpr const char *kCollectionName = "harbour-music-assistant";
+    static constexpr const char *kKeyServerUrl = "ma_server_url";
+    static constexpr const char *kKeyAccessToken = "ma_access_token";
+    static constexpr const char *kKeySendspinPriv = "sendspin_x25519_priv";
+    static constexpr const char *kKeySendspinPub = "sendspin_x25519_pub";
+    static constexpr const char *kKeySendspinRemotePub = "sendspin_remote_pub";
+    static constexpr const char *kKeySendspinPsk = "sendspin_psk";
+
+    using BoolCallback = std::function<void(bool ok, const QString &error)>;
+    using ReadCallback = std::function<void(const QByteArray &value, bool found, const QString &error)>;
+    using CredentialsCallback = std::function<void(const QString &serverUrl, const QString &token, const QString &error)>;
+
+    explicit SecretStore(QObject *parent = nullptr);
+    ~SecretStore() override;
+
+    void loadCredentials(CredentialsCallback callback);
+    void saveCredentials(const QString &serverUrl, const QString &token, BoolCallback callback);
+    void clearCredentials(BoolCallback callback);
+
+    void storeSecret(const QString &key, const QByteArray &value, BoolCallback callback);
+    void loadSecret(const QString &key, ReadCallback callback);
+    void deleteSecret(const QString &key, BoolCallback callback);
+
+private:
+    void ensureCollection(BoolCallback callback);
+    void storeSecretInternal(const QString &key, const QByteArray &value, bool retryAfterDelete, BoolCallback callback);
+    QString storagePluginName() const;
+
+    std::unique_ptr<Sailfish::Secrets::SecretManager> m_manager;
+    bool m_collectionReady = false;
+};
+
+} // namespace ma

@@ -1,0 +1,208 @@
+import QtQuick 2.6
+import Sailfish.Silica 1.0
+
+Page {
+    id: page
+    allowedOrientations: Orientation.All
+
+    property bool tokenAuthMode: false
+
+    function submitConnect() {
+        if (appController.busy || serverUrlField.text.length === 0) {
+            return
+        }
+        if (page.tokenAuthMode) {
+            appController.connectWithToken(serverUrlField.text, tokenField.text)
+        } else {
+            appController.connectWithCredentials(serverUrlField.text,
+                                                 usernameField.text,
+                                                 passwordField.text)
+        }
+    }
+
+    SilicaFlickable {
+        anchors.fill: parent
+        contentHeight: column.height + Theme.paddingLarge
+
+        PullDownMenu {
+            MenuItem {
+                text: appController.discovery.scanning
+                      ? qsTr("Stop LAN Scan")
+                      : qsTr("Scan LAN for Servers")
+                onClicked: {
+                    if (appController.discovery.scanning) {
+                        appController.discovery.stopDiscovery()
+                    } else {
+                        appController.discovery.startDiscovery()
+                    }
+                }
+            }
+        }
+
+        Column {
+            id: column
+            width: page.width
+            spacing: Theme.paddingMedium
+
+            PageHeader {
+                title: qsTr("Connect to Server")
+            }
+
+            SectionHeader {
+                text: qsTr("Discovered on LAN")
+                visible: appController.discovery.scanning || appController.discovery.servers.length > 0
+            }
+
+            BusyIndicator {
+                anchors.horizontalCenter: parent.horizontalCenter
+                size: BusyIndicatorSize.Small
+                running: appController.discovery.scanning
+                visible: running && appController.discovery.servers.length === 0
+            }
+
+            Repeater {
+                model: appController.discovery.servers
+                delegate: BackgroundItem {
+                    width: column.width
+                    height: Theme.itemSizeMedium
+                    onClicked: {
+                        serverUrlField.text = modelData.url
+                    }
+
+                    Column {
+                        anchors {
+                            left: parent.left
+                            right: parent.right
+                            verticalCenter: parent.verticalCenter
+                            leftMargin: Theme.horizontalPageMargin
+                            rightMargin: Theme.horizontalPageMargin
+                        }
+                        Label {
+                            width: parent.width
+                            text: modelData.name
+                            color: parent.parent.highlighted ? Theme.highlightColor : Theme.primaryColor
+                            truncationMode: TruncationMode.Fade
+                        }
+                        Label {
+                            width: parent.width
+                            text: modelData.url
+                            font.pixelSize: Theme.fontSizeExtraSmall
+                            color: parent.parent.highlighted ? Theme.secondaryHighlightColor : Theme.secondaryColor
+                            truncationMode: TruncationMode.Fade
+                        }
+                    }
+                }
+            }
+
+            SectionHeader {
+                text: qsTr("Server & Authentication")
+            }
+
+            TextField {
+                id: serverUrlField
+                width: parent.width
+                label: qsTr("Server URL")
+                placeholderText: qsTr("http://192.168.1.10:8095")
+                inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                EnterKey.iconSource: "image://theme/icon-m-enter-next"
+                EnterKey.onClicked: tokenAuthMode ? tokenField.focus = true : usernameField.focus = true
+                Component.onCompleted: {
+                    if (appController.serverUrl.length > 0) {
+                        text = appController.serverUrl
+                    }
+                }
+                Connections {
+                    target: appController
+                    onServerInfoChanged: {
+                        if (serverUrlField.text.length === 0 && appController.serverUrl.length > 0) {
+                            serverUrlField.text = appController.serverUrl
+                        }
+                    }
+                }
+            }
+
+            ComboBox {
+                id: authModeCombo
+                width: parent.width
+                label: qsTr("Sign-in Method")
+                menu: ContextMenu {
+                    MenuItem {
+                        text: qsTr("Username & Password")
+                        onClicked: page.tokenAuthMode = false
+                    }
+                    MenuItem {
+                        text: qsTr("Long-Lived Access Token")
+                        onClicked: page.tokenAuthMode = true
+                    }
+                }
+            }
+
+            TextField {
+                id: usernameField
+                width: parent.width
+                visible: !page.tokenAuthMode
+                label: qsTr("Username")
+                placeholderText: qsTr("Music Assistant username")
+                inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                EnterKey.iconSource: "image://theme/icon-m-enter-next"
+                EnterKey.onClicked: passwordField.focus = true
+            }
+
+            PasswordField {
+                id: passwordField
+                width: parent.width
+                visible: !page.tokenAuthMode
+                label: qsTr("Password")
+                EnterKey.iconSource: "image://theme/icon-m-enter-accept"
+                EnterKey.onClicked: page.submitConnect()
+            }
+
+            PasswordField {
+                id: tokenField
+                width: parent.width
+                visible: page.tokenAuthMode
+                label: qsTr("Access Token")
+                placeholderText: qsTr("Paste token from MA Settings -> Profile")
+                EnterKey.iconSource: "image://theme/icon-m-enter-accept"
+                EnterKey.onClicked: page.submitConnect()
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                visible: appController.errorMessage !== ""
+                wrapMode: Text.Wrap
+                color: "#ff6b6b"
+                font.pixelSize: Theme.fontSizeSmall
+                text: appController.errorMessage
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                visible: appController.statusText !== ""
+                wrapMode: Text.Wrap
+                color: Theme.secondaryHighlightColor
+                font.pixelSize: Theme.fontSizeSmall
+                text: appController.statusText
+            }
+
+            Button {
+                id: connectButton
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: appController.busy ? qsTr("Connecting...") : qsTr("Connect")
+                enabled: !appController.busy && serverUrlField.text.length > 0
+                onClicked: page.submitConnect()
+            }
+
+            BusyIndicator {
+                anchors.horizontalCenter: parent.horizontalCenter
+                size: BusyIndicatorSize.Medium
+                running: appController.busy
+                visible: running
+            }
+        }
+
+        VerticalScrollDecorator { }
+    }
+}

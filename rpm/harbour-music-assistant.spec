@@ -1,0 +1,59 @@
+Name:       harbour-music-assistant
+Summary:    Native Music Assistant client for Sailfish OS
+Version:    0.1.0
+Release:    1
+License:    MIT
+URL:        https://github.com/music-assistant
+Source0:    %{name}-%{version}.tar.bz2
+
+Requires:   sailfishsilica-qt5 >= 0.10.9
+Requires:   qt5-qtwebsockets
+Requires:   qt5-qtmultimedia
+Requires:   amber-qml-plugin-mpris
+Requires:   sailfishsecretsdaemon
+Requires:   sailfishsecretsdaemon-secretsplugins-default
+
+BuildRequires:  pkgconfig(sailfishapp) >= 1.0.2
+BuildRequires:  pkgconfig(Qt5Core)
+BuildRequires:  pkgconfig(Qt5Network)
+BuildRequires:  pkgconfig(Qt5Qml)
+BuildRequires:  pkgconfig(Qt5Gui)
+BuildRequires:  pkgconfig(Qt5Quick)
+BuildRequires:  pkgconfig(Qt5WebSockets)
+BuildRequires:  pkgconfig(Qt5Multimedia)
+BuildRequires:  pkgconfig(Qt5DBus)
+BuildRequires:  pkgconfig(Qt5Concurrent)
+BuildRequires:  pkgconfig(keepalive)
+BuildRequires:  pkgconfig(sailfishsecrets)
+BuildRequires:  pkgconfig(libcrypto)
+BuildRequires:  cmake
+BuildRequires:  desktop-file-utils
+
+%description
+Native Sailfish OS client for Music Assistant featuring library browsing,
+queue and player group control, and local/Bluetooth playback via Sendspin.
+
+%prep
+%setup -q -n %{name}-%{version}
+
+%build
+%cmake -DBUILD_TESTING=OFF
+%make_build
+
+%install
+%make_install
+
+desktop-file-install --delete-original \
+  --dir %{buildroot}%{_datadir}/applications \
+  %{buildroot}%{_datadir}/applications/*.desktop
+
+%files
+%defattr(-,root,root,-)
+%{_bindir}/%{name}
+%{_datadir}/%{name}
+%{_datadir}/applications/%{name}.desktop
+%{_datadir}/icons/hicolor/*/apps/%{name}.png
+
+%changelog
+* Tue Dec 22 2026 Music Assistant Contributors <dev@example.org> - 0.1.0-1
+- Complete native Sailfish OS Music Assistant client with library browsing, search, queue/player group control, MPRIS, and Sendspin local/Bluetooth playback

@@ -1,0 +1,564 @@
+#include "transport/MdnsDiscovery.h"
+
+#include <QNetworkInterface>
+#include <QSet>
+#include <QUrl>
+#include <QVariantMap>
+
+#include <algorithm>
+#include <vector>
+
+namespace ma {
+
+namespace {
+const QHostAddress kMdnsMulticastAddr(QStringLiteral("224.0.0.251"));
+constexpr quint16 kMdnsPort = 5353;
+constexpr quint16 kDnsTypeA = 1;
+constexpr quint16 kDnsTypePtr = 12;
+constexpr quint16 kDnsTypeTxt = 16;
+constexpr quint16 kDnsTypeSrv = 33;
+constexpr quint16 kDnsClassIn = 1;
+constexpr quint16 kDnsQuBit = 0x8000;
+
+constexpr auto kMassService = "_mass._tcp.local";
+constexpr auto kSendspinService = "_sendspin-server._tcp.local";
+
+quint16 readU16(const QByteArray &buf, int offset)
+{
+    return (static_cast<quint8>(buf.at(offset)) << 8)
+           | static_cast<quint8>(buf.at(offset + 1));
+}
+
+quint32 readU32(const QByteArray &buf, int offset)
+{
+    return (static_cast<quint32>(static_cast<quint8>(buf.at(offset))) << 24)
+           | (static_cast<quint32>(static_cast<quint8>(buf.at(offset + 1))) << 16)
+           | (static_cast<quint32>(static_cast<quint8>(buf.at(offset + 2))) << 8)
+           | static_cast<quint32>(static_cast<quint8>(buf.at(offset + 3)));
+}
+
+void writeU16(QByteArray &buf, quint16 v)
+{
+    buf.append(static_cast<char>((v >> 8) & 0xFF));
+    buf.append(static_cast<char>(v & 0xFF));
+}
+
+QByteArray encodeDnsName(const QString &name)
+{
+    QByteArray out;
+    const QStringList labels = name.split(QLatin1Char('.'), QString::SkipEmptyParts);
+    for (const QString &label : labels) {
+        const QByteArray utf8 = label.toUtf8();
+        if (utf8.isEmpty() || utf8.size() > 63) {
+            continue;
+        }
+        out.append(static_cast<char>(utf8.size()));
+        out.append(utf8);
+    }
+    out.append('\0');
+    return out;
+}
+} // namespace
+
+MdnsDiscovery::MdnsDiscovery(QObject *parent)
+    : QObject(parent)
+{
+    m_queryTimer.setInterval(1200);
+    connect(&m_queryTimer, &QTimer::timeout, this, &MdnsDiscovery::onQueryTimer);
+
+    m_stopTimer.setSingleShot(true);
+    m_stopTimer.setInterval(6000);
+    connect(&m_stopTimer, &QTimer::timeout, this, &MdnsDiscovery::onStopTimer);
+}
+
+MdnsDiscovery::~MdnsDiscovery()
+{
+    stopDiscovery();
+}
+
+bool MdnsDiscovery::scanning() const
+{
+    return m_scanning;
+}
+
+QVariantList MdnsDiscovery::servers() const
+{
+    return m_servers;
+}
+
+void MdnsDiscovery::startDiscovery()
+{
+    stopDiscovery();
+
+    m_servicesByInstance.clear();
+    m_hostToIpv4.clear();
+    m_servers.clear();
+    emit serversChanged();
+
+    m_socket.reset(new QUdpSocket(this));
+    connect(m_socket.get(), &QUdpSocket::readyRead, this, &MdnsDiscovery::onReadyRead);
+
+    m_unicastFallback = false;
+    bool bound = m_socket->bind(QHostAddress::AnyIPv4,
+                                kMdnsPort,
+                                QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint);
+    if (bound) {
+        const QList<QNetworkInterface> ifaces = QNetworkInterface::allInterfaces();
+        for (const QNetworkInterface &iface : ifaces) {
+            const QNetworkInterface::InterfaceFlags flags = iface.flags();
+            if (!flags.testFlag(QNetworkInterface::IsUp)
+                || !flags.testFlag(QNetworkInterface::IsRunning)
+                || flags.testFlag(QNetworkInterface::IsLoopBack)
+                || !flags.testFlag(QNetworkInterface::CanMulticast)) {
+                continue;
+            }
+            m_socket->joinMulticastGroup(kMdnsMulticastAddr, iface);
+        }
+    } else {
+        m_unicastFallback = true;
+        bound = m_socket->bind(QHostAddress(QHostAddress::AnyIPv4), quint16(0));
+    }
+
+    if (!bound) {
+        m_socket.reset();
+        return;
+    }
+
+    m_scanning = true;
+    emit scanningChanged();
+
+    sendQueries(m_unicastFallback);
+    m_queryTimer.start();
+    m_stopTimer.start();
+}
+
+void MdnsDiscovery::stopDiscovery()
+{
+    m_queryTimer.stop();
+    m_stopTimer.stop();
+    if (m_socket) {
+        m_socket->close();
+        m_socket.reset();
+    }
+    if (m_scanning) {
+        m_scanning = false;
+        emit scanningChanged();
+    }
+}
+
+void MdnsDiscovery::onQueryTimer()
+{
+    if (!m_socket || !m_scanning) {
+        return;
+    }
+    sendQueries(m_unicastFallback);
+}
+
+void MdnsDiscovery::onStopTimer()
+{
+    stopDiscovery();
+}
+
+void MdnsDiscovery::sendQueries(bool unicastResponse)
+{
+    if (!m_socket) {
+        return;
+    }
+    const QByteArray massQuery = buildPtrQuery(QString::fromLatin1(kMassService), unicastResponse);
+    const QByteArray sendspinQuery = buildPtrQuery(QString::fromLatin1(kSendspinService), unicastResponse);
+
+    bool sentOnInterface = false;
+    const QList<QNetworkInterface> ifaces = QNetworkInterface::allInterfaces();
+    for (const QNetworkInterface &iface : ifaces) {
+        const QNetworkInterface::InterfaceFlags flags = iface.flags();
+        if (!flags.testFlag(QNetworkInterface::IsUp)
+            || !flags.testFlag(QNetworkInterface::IsRunning)
+            || flags.testFlag(QNetworkInterface::IsLoopBack)
+            || !flags.testFlag(QNetworkInterface::CanMulticast)) {
+            continue;
+        }
+        bool hasIpv4 = false;
+        const QList<QNetworkAddressEntry> entries = iface.addressEntries();
+        for (const QNetworkAddressEntry &entry : entries) {
+            if (entry.ip().protocol() == QAbstractSocket::IPv4Protocol) {
+                hasIpv4 = true;
+                break;
+            }
+        }
+        if (!hasIpv4) {
+            continue;
+        }
+        m_socket->setMulticastInterface(iface);
+        m_socket->writeDatagram(massQuery, kMdnsMulticastAddr, kMdnsPort);
+        m_socket->writeDatagram(sendspinQuery, kMdnsMulticastAddr, kMdnsPort);
+        sentOnInterface = true;
+    }
+
+    if (!sentOnInterface) {
+        m_socket->writeDatagram(massQuery, kMdnsMulticastAddr, kMdnsPort);
+        m_socket->writeDatagram(sendspinQuery, kMdnsMulticastAddr, kMdnsPort);
+    }
+}
+
+QByteArray MdnsDiscovery::buildPtrQuery(const QString &serviceName, bool unicastResponse) const
+{
+    return buildHostQuery(serviceName, kDnsTypePtr, unicastResponse);
+}
+
+QByteArray MdnsDiscovery::buildHostQuery(const QString &hostName,
+                                         quint16 qtype,
+                                         bool unicastResponse) const
+{
+    QByteArray pkt;
+    pkt.reserve(64);
+    writeU16(pkt, 0); // ID
+    writeU16(pkt, 0); // Flags
+    writeU16(pkt, 1); // QDCOUNT
+    writeU16(pkt, 0); // ANCOUNT
+    writeU16(pkt, 0); // NSCOUNT
+    writeU16(pkt, 0); // ARCOUNT
+    pkt.append(encodeDnsName(hostName));
+    writeU16(pkt, qtype);
+    writeU16(pkt, unicastResponse ? (kDnsClassIn | kDnsQuBit) : kDnsClassIn);
+    return pkt;
+}
+
+void MdnsDiscovery::processDatagram(const QByteArray &packet)
+{
+    parsePacket(packet);
+}
+
+void MdnsDiscovery::onReadyRead()
+{
+    while (m_socket && m_socket->hasPendingDatagrams()) {
+        QByteArray datagram;
+        datagram.resize(static_cast<int>(m_socket->pendingDatagramSize()));
+        m_socket->readDatagram(datagram.data(), datagram.size());
+        parsePacket(datagram);
+    }
+}
+
+bool MdnsDiscovery::readDnsName(const QByteArray &packet, int &offset, QString &outName)
+{
+    QStringList labels;
+    int pos = offset;
+    int endOffset = -1;
+    int jumps = 0;
+
+    while (pos < packet.size()) {
+        const quint8 len = static_cast<quint8>(packet.at(pos));
+        if (len == 0) {
+            if (endOffset < 0) {
+                endOffset = pos + 1;
+            }
+            offset = endOffset;
+            outName = labels.join(QLatin1Char('.'));
+            return true;
+        }
+        if ((len & 0xC0) == 0xC0) {
+            if (pos + 1 >= packet.size() || ++jumps > 16) {
+                return false;
+            }
+            const int ptr = ((len & 0x3F) << 8) | static_cast<quint8>(packet.at(pos + 1));
+            if (ptr >= packet.size()) {
+                return false;
+            }
+            if (endOffset < 0) {
+                endOffset = pos + 2;
+            }
+            pos = ptr;
+            continue;
+        }
+        if ((len & 0xC0) != 0) {
+            return false;
+        }
+        ++pos;
+        if (pos + len > packet.size()) {
+            return false;
+        }
+        labels.append(QString::fromUtf8(packet.constData() + pos, len));
+        pos += len;
+    }
+    return false;
+}
+
+void MdnsDiscovery::parsePacket(const QByteArray &packet)
+{
+    if (packet.size() < 12) {
+        return;
+    }
+    const quint16 flags = readU16(packet, 2);
+    if ((flags & 0x8000) == 0) {
+        // Ignore queries, process responses only.
+        return;
+    }
+    const quint16 qdCount = readU16(packet, 4);
+    const quint16 anCount = readU16(packet, 6);
+    const quint16 nsCount = readU16(packet, 8);
+    const quint16 arCount = readU16(packet, 10);
+
+    int offset = 12;
+    for (quint16 i = 0; i < qdCount; ++i) {
+        QString qname;
+        if (!readDnsName(packet, offset, qname) || offset + 4 > packet.size()) {
+            return;
+        }
+        offset += 4;
+    }
+
+    const int totalRr = static_cast<int>(anCount) + nsCount + arCount;
+    bool changed = false;
+
+    for (int i = 0; i < totalRr; ++i) {
+        QString rrName;
+        if (!readDnsName(packet, offset, rrName) || offset + 10 > packet.size()) {
+            break;
+        }
+        const quint16 rtype = readU16(packet, offset);
+        const quint16 rdLength = readU16(packet, offset + 8);
+        Q_UNUSED(readU32(packet, offset + 4));
+        offset += 10;
+        if (offset + rdLength > packet.size()) {
+            break;
+        }
+        const int rdataEnd = offset + rdLength;
+        const QString rrLower = rrName.toLower();
+
+        if (rtype == kDnsTypePtr) {
+            if (rrLower == QLatin1String(kMassService)
+                || rrLower == QLatin1String(kSendspinService)) {
+                int ptrOff = offset;
+                QString instance;
+                if (readDnsName(packet, ptrOff, instance) && !instance.isEmpty()) {
+                    const QString key = instance.toLower();
+                    ServiceRecord &rec = m_servicesByInstance[key];
+                    rec.instanceName = instance;
+                    rec.serviceType = rrLower;
+                    if (rec.displayName.isEmpty()) {
+                        const int dotIdx = instance.indexOf(QLatin1Char('.'));
+                        rec.displayName = dotIdx > 0 ? instance.left(dotIdx) : instance;
+                    }
+                    changed = true;
+                }
+            }
+        } else if (rtype == kDnsTypeSrv && rdLength >= 6) {
+            const quint16 port = readU16(packet, offset + 4);
+            int srvOff = offset + 6;
+            QString target;
+            if (readDnsName(packet, srvOff, target)) {
+                const QString key = rrLower;
+                ServiceRecord &rec = m_servicesByInstance[key];
+                if (rec.instanceName.isEmpty()) {
+                    rec.instanceName = rrName;
+                }
+                if (rec.serviceType.isEmpty()) {
+                    if (rrLower.contains(QLatin1String(kMassService))) {
+                        rec.serviceType = QString::fromLatin1(kMassService);
+                    } else if (rrLower.contains(QLatin1String(kSendspinService))) {
+                        rec.serviceType = QString::fromLatin1(kSendspinService);
+                    }
+                }
+                rec.targetHost = target;
+                rec.port = port;
+                if (m_hostToIpv4.contains(target.toLower())) {
+                    rec.ipv4 = m_hostToIpv4.value(target.toLower());
+                } else if (m_socket && m_scanning) {
+                    const QByteArray aQuery = buildHostQuery(target, kDnsTypeA, m_unicastFallback);
+                    m_socket->writeDatagram(aQuery, kMdnsMulticastAddr, kMdnsPort);
+                }
+                changed = true;
+            }
+        } else if (rtype == kDnsTypeTxt) {
+            ServiceRecord &rec = m_servicesByInstance[rrLower];
+            if (rec.instanceName.isEmpty()) {
+                rec.instanceName = rrName;
+            }
+            int txtPos = offset;
+            while (txtPos < rdataEnd) {
+                const quint8 kvLen = static_cast<quint8>(packet.at(txtPos));
+                ++txtPos;
+                if (txtPos + kvLen > rdataEnd) {
+                    break;
+                }
+                const QString entry = QString::fromUtf8(packet.constData() + txtPos, kvLen);
+                txtPos += kvLen;
+                const int eqIdx = entry.indexOf(QLatin1Char('='));
+                if (eqIdx <= 0) {
+                    continue;
+                }
+                const QString k = entry.left(eqIdx).toLower();
+                const QString v = entry.mid(eqIdx + 1);
+                if (k == QLatin1String("server_name") || k == QLatin1String("name")) {
+                    if (!v.isEmpty()) {
+                        rec.displayName = v;
+                    }
+                } else if (k == QLatin1String("base_url")) {
+                    rec.baseUrl = v;
+                } else if (k == QLatin1String("server_id")) {
+                    rec.serverId = v;
+                } else if (k == QLatin1String("version") || k == QLatin1String("server_version")) {
+                    rec.version = v;
+                }
+            }
+            changed = true;
+        } else if (rtype == kDnsTypeA && rdLength == 4) {
+            const quint32 ipv4 = readU32(packet, offset);
+            const QString ipStr = QHostAddress(ipv4).toString();
+            m_hostToIpv4.insert(rrLower, ipStr);
+            for (auto it = m_servicesByInstance.begin(); it != m_servicesByInstance.end(); ++it) {
+                if (it->targetHost.toLower() == rrLower) {
+                    it->ipv4 = ipStr;
+                    changed = true;
+                }
+            }
+        }
+
+        offset = rdataEnd;
+    }
+
+    if (changed) {
+        rebuildServerList();
+    }
+}
+
+void MdnsDiscovery::rebuildServerList()
+{
+    struct Candidate {
+        const ServiceRecord *rec = nullptr;
+        bool isMass = false;
+        QString hostOrIp;
+        QString url;
+        QString normUrl;
+        QString urlHost;
+        QString displayName;
+    };
+
+    std::vector<Candidate> candidates;
+    candidates.reserve(static_cast<size_t>(m_servicesByInstance.size()));
+
+    for (auto it = m_servicesByInstance.cbegin(); it != m_servicesByInstance.cend(); ++it) {
+        const ServiceRecord &rec = it.value();
+        const bool isMass = (rec.serviceType == QLatin1String(kMassService));
+        if (!isMass && rec.serviceType != QLatin1String(kSendspinService)) {
+            continue;
+        }
+        if (rec.port == 0 && rec.baseUrl.isEmpty()) {
+            continue;
+        }
+        const QString hostOrIp = !rec.ipv4.isEmpty() ? rec.ipv4 : rec.targetHost;
+        QString url = rec.baseUrl.trimmed();
+        if (url.isEmpty() && !hostOrIp.isEmpty() && rec.port > 0) {
+            // _mass._tcp defaults to HTTP port (typically 8095).
+            const quint16 maPort = isMass ? rec.port : quint16(8095);
+            url = QStringLiteral("http://%1:%2").arg(hostOrIp).arg(maPort);
+        }
+        if (url.isEmpty()) {
+            continue;
+        }
+
+        const QUrl parsed = QUrl::fromUserInput(url);
+        const QString normUrl = parsed.isValid()
+                                    ? parsed.adjusted(QUrl::StripTrailingSlash).toString().toLower()
+                                    : url.toLower();
+        const QString name = rec.displayName.isEmpty() ? rec.instanceName : rec.displayName;
+        candidates.push_back(Candidate{
+            &rec,
+            isMass,
+            hostOrIp,
+            url,
+            normUrl,
+            parsed.host().toLower(),
+            name
+        });
+    }
+
+    // Prefer _mass._tcp.local (authoritative MA advertisement) over _sendspin-server._tcp.local,
+    // and resolved IPv4 / explicit base_url records over unresolved ones.
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate &a, const Candidate &b) {
+        if (a.isMass != b.isMass) {
+            return a.isMass;
+        }
+        const bool aHasIp = !a.rec->ipv4.isEmpty();
+        const bool bHasIp = !b.rec->ipv4.isEmpty();
+        if (aHasIp != bHasIp) {
+            return aHasIp;
+        }
+        const bool aHasBase = !a.rec->baseUrl.isEmpty();
+        const bool bHasBase = !b.rec->baseUrl.isEmpty();
+        if (aHasBase != bHasBase) {
+            return aHasBase;
+        }
+        const int nameCmp = QString::compare(a.displayName, b.displayName, Qt::CaseInsensitive);
+        if (nameCmp != 0) {
+            return nameCmp < 0;
+        }
+        return a.normUrl < b.normUrl;
+    });
+
+    QSet<QString> seenUrls;
+    QSet<QString> seenServerIds;
+    QSet<QString> seenMassHosts;
+    QVariantList list;
+
+    for (const Candidate &cand : candidates) {
+        const ServiceRecord &rec = *cand.rec;
+        if (seenUrls.contains(cand.normUrl)) {
+            continue;
+        }
+        if (!rec.serverId.isEmpty() && seenServerIds.contains(rec.serverId)) {
+            continue;
+        }
+        if (!cand.isMass) {
+            const QString ipv4Lower = rec.ipv4.toLower();
+            const QString targetLower = rec.targetHost.toLower();
+            if ((!ipv4Lower.isEmpty() && seenMassHosts.contains(ipv4Lower))
+                || (!targetLower.isEmpty() && seenMassHosts.contains(targetLower))
+                || (!cand.urlHost.isEmpty() && seenMassHosts.contains(cand.urlHost))) {
+                continue;
+            }
+        }
+
+        seenUrls.insert(cand.normUrl);
+        if (!rec.serverId.isEmpty()) {
+            seenServerIds.insert(rec.serverId);
+        }
+        if (cand.isMass) {
+            if (!rec.ipv4.isEmpty()) {
+                seenMassHosts.insert(rec.ipv4.toLower());
+            }
+            if (!rec.targetHost.isEmpty()) {
+                seenMassHosts.insert(rec.targetHost.toLower());
+            }
+            if (!cand.urlHost.isEmpty()) {
+                seenMassHosts.insert(cand.urlHost);
+            }
+        }
+
+        QVariantMap item;
+        item.insert(QStringLiteral("name"), cand.displayName);
+        item.insert(QStringLiteral("url"), cand.url);
+        item.insert(QStringLiteral("host"), cand.hostOrIp);
+        item.insert(QStringLiteral("port"), static_cast<int>(rec.port));
+        item.insert(QStringLiteral("serviceType"), rec.serviceType);
+        item.insert(QStringLiteral("serverId"), rec.serverId);
+        item.insert(QStringLiteral("version"), rec.version);
+        list.append(item);
+    }
+
+    std::sort(list.begin(), list.end(), [](const QVariant &va, const QVariant &vb) {
+        const QVariantMap a = va.toMap();
+        const QVariantMap b = vb.toMap();
+        const int nameCmp = QString::compare(a.value(QStringLiteral("name")).toString(),
+                                             b.value(QStringLiteral("name")).toString(),
+                                             Qt::CaseInsensitive);
+        if (nameCmp != 0) {
+            return nameCmp < 0;
+        }
+        return a.value(QStringLiteral("url")).toString() < b.value(QStringLiteral("url")).toString();
+    });
+
+    m_servers = list;
+    emit serversChanged();
+}
+
+} // namespace ma

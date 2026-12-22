@@ -1,0 +1,81 @@
+#pragma once
+
+#include <QHash>
+#include <QHostAddress>
+#include <QObject>
+#include <QString>
+#include <QTimer>
+#include <QUdpSocket>
+#include <QVariantList>
+
+#include <memory>
+
+namespace ma {
+
+/**
+ * @brief Zero-conf LAN mDNS discovery for Music Assistant and Sendspin servers.
+ *
+ * Queries PTR/SRV/TXT/A records for _mass._tcp.local and
+ * _sendspin-server._tcp.local across all active non-loopback interfaces,
+ * binding UDP 5353 with ShareAddress/ReuseAddressHint or falling back to an
+ * ephemeral UDP socket with the QU (unicast-response) bit set.
+ */
+class MdnsDiscovery : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool scanning READ scanning NOTIFY scanningChanged)
+    Q_PROPERTY(QVariantList servers READ servers NOTIFY serversChanged)
+
+public:
+    explicit MdnsDiscovery(QObject *parent = nullptr);
+    ~MdnsDiscovery() override;
+
+    bool scanning() const;
+    QVariantList servers() const;
+
+    Q_INVOKABLE void startDiscovery();
+    Q_INVOKABLE void stopDiscovery();
+
+    // Exposed for unit testing DNS-SD response parsing.
+    void processDatagram(const QByteArray &packet);
+
+signals:
+    void scanningChanged();
+    void serversChanged();
+
+private slots:
+    void onReadyRead();
+    void onQueryTimer();
+    void onStopTimer();
+
+private:
+    struct ServiceRecord {
+        QString instanceName;
+        QString serviceType;
+        QString displayName;
+        QString targetHost;
+        quint16 port = 0;
+        QString baseUrl;
+        QString serverId;
+        QString version;
+        QString ipv4;
+    };
+
+    void sendQueries(bool unicastResponse);
+    QByteArray buildPtrQuery(const QString &serviceName, bool unicastResponse) const;
+    QByteArray buildHostQuery(const QString &hostName, quint16 qtype, bool unicastResponse) const;
+    void parsePacket(const QByteArray &packet);
+    static bool readDnsName(const QByteArray &packet, int &offset, QString &outName);
+    void rebuildServerList();
+
+    std::unique_ptr<QUdpSocket> m_socket;
+    QTimer m_queryTimer;
+    QTimer m_stopTimer;
+    bool m_scanning = false;
+    bool m_unicastFallback = false;
+    QHash<QString, ServiceRecord> m_servicesByInstance;
+    QHash<QString, QString> m_hostToIpv4;
+    QVariantList m_servers;
+};
+
+} // namespace ma

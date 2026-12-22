@@ -1,0 +1,77 @@
+#ifdef QT_QML_DEBUG
+#include <QtQuick>
+#endif
+
+#include <sailfishapp.h>
+
+#include <QCoreApplication>
+#include <QGuiApplication>
+#include <QQmlContext>
+#include <QQmlEngine>
+#include <QQuickView>
+#include <memory>
+
+#include "app/AppController.h"
+#include "ma/BrowseModel.h"
+#include "ma/HomeModel.h"
+#include "ma/LibraryListModel.h"
+#include "ma/MaClient.h"
+#include "ma/MediaDetailModel.h"
+#include "ma/PlayerListModel.h"
+#include "ma/QueueListModel.h"
+#include "ma/SearchModel.h"
+#include "platform/BluetoothMonitor.h"
+#include "platform/MprisAdapter.h"
+#include "sendspin/SendspinPlayer.h"
+#include "transport/IMaTransport.h"
+#include "transport/MaHttpClient.h"
+#include "transport/MaImageProvider.h"
+#include "transport/MdnsDiscovery.h"
+
+int main(int argc, char *argv[])
+{
+    // Match [X-Sailjail] OrganizationName and ApplicationName in .desktop before
+    // any QStandardPaths or Sailfish.Secrets calls.
+    QCoreApplication::setOrganizationName(QStringLiteral("harbour-music-assistant"));
+    QCoreApplication::setApplicationName(QStringLiteral("harbour-music-assistant"));
+
+    qmlRegisterUncreatableType<ma::IMaTransport>("harbour.musicassistant", 1, 0, "IMaTransport",
+                                                 QStringLiteral("Enum container"));
+    qmlRegisterUncreatableType<ma::MaClient>("harbour.musicassistant", 1, 0, "MaClient",
+                                             QStringLiteral("Owned by AppController"));
+    qmlRegisterUncreatableType<ma::PlayerListModel>("harbour.musicassistant", 1, 0, "PlayerListModel",
+                                                    QStringLiteral("Owned by AppController"));
+    qmlRegisterUncreatableType<ma::QueueListModel>("harbour.musicassistant", 1, 0, "QueueListModel",
+                                                   QStringLiteral("Owned by AppController"));
+    qmlRegisterUncreatableType<ma::MprisAdapter>("harbour.musicassistant", 1, 0, "MprisAdapter",
+                                                 QStringLiteral("Owned by AppController"));
+    qmlRegisterUncreatableType<ma::SendspinPlayer>("harbour.musicassistant", 1, 0, "SendspinPlayer",
+                                                   QStringLiteral("Owned by AppController"));
+    qmlRegisterUncreatableType<ma::BluetoothMonitor>("harbour.musicassistant", 1, 0, "BluetoothMonitor",
+                                                     QStringLiteral("Owned by AppController"));
+    qmlRegisterUncreatableType<ma::MdnsDiscovery>("harbour.musicassistant", 1, 0, "MdnsDiscovery",
+                                                  QStringLiteral("Owned by AppController"));
+
+    qmlRegisterType<ma::HomeModel>("harbour.musicassistant", 1, 0, "HomeModel");
+    qmlRegisterType<ma::LibraryListModel>("harbour.musicassistant", 1, 0, "LibraryListModel");
+    qmlRegisterType<ma::BrowseModel>("harbour.musicassistant", 1, 0, "BrowseModel");
+    qmlRegisterType<ma::SearchModel>("harbour.musicassistant", 1, 0, "SearchModel");
+    qmlRegisterType<ma::MediaDetailModel>("harbour.musicassistant", 1, 0, "MediaDetailModel");
+
+    std::unique_ptr<QGuiApplication> app(SailfishApp::application(argc, argv));
+    std::unique_ptr<QQuickView> view(SailfishApp::createView());
+
+    ma::AppController controller;
+    // QQmlEngine takes ownership of MaImageProvider.
+    auto *imageProvider = new ma::MaImageProvider(controller.httpClient());
+    controller.setImageProvider(imageProvider);
+    view->engine()->addImageProvider(QStringLiteral("ma"), imageProvider);
+
+    view->rootContext()->setContextProperty(QStringLiteral("appController"), &controller);
+    view->setSource(SailfishApp::pathToMainQml());
+    view->show();
+
+    controller.initialize();
+
+    return app->exec();
+}

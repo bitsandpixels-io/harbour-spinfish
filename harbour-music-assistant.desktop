@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+X-Nemo-Application-Type=silica-qt5
+Icon=harbour-music-assistant
+Exec=harbour-music-assistant
+Name=Music Assistant
+Name[en]=Music Assistant
+Categories=AudioVideo;Audio;Player;Network;
+
+[X-Sailjail]
+Permissions=Internet;Audio;Bluetooth;Secrets;
+OrganizationName=harbour-music-assistant
+ApplicationName=harbour-music-assistant

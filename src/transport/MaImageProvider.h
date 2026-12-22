@@ -1,0 +1,55 @@
+#pragma once
+
+#include <QMutex>
+#include <QObject>
+#include <QQuickAsyncImageProvider>
+#include <QString>
+#include <QUrl>
+
+#include <functional>
+
+namespace ma {
+
+class IMaImageFetcher;
+
+/**
+ * @brief Non-blocking artwork provider ("image://ma/<encoded-spec>?size=256")
+ *        with a 100 MB disk LRU cache and file:// export for Amber.Mpris.
+ */
+class MaImageProvider : public QQuickAsyncImageProvider
+{
+public:
+    static constexpr qint64 kMaxCacheBytes = 100LL * 1024LL * 1024LL;
+    static constexpr qint64 kEvictTargetBytes = 85LL * 1024LL * 1024LL;
+
+    explicit MaImageProvider(IMaImageFetcher *fetcher);
+    ~MaImageProvider() override;
+
+    void setServerConfig(const QUrl &serverBaseUrl, const QString &accessToken);
+
+    QQuickImageResponse *requestImageResponse(const QString &id,
+                                              const QSize &requestedSize) override;
+
+    QString cachedFilePath(const QString &imageKey) const;
+    void prefetchArtwork(const QString &imageKey, const std::function<void(const QString &fileUrl)> &onReady);
+    qint64 cacheUsageBytes() const;
+    void clearCache();
+
+    QUrl resolveArtworkUrl(const QString &imageKey, const QSize &requestedSize) const;
+    QString cacheFileForKey(const QString &canonicalKey) const;
+
+private:
+    friend class MaImageResponse;
+
+    QByteArray readFromDiskCache(const QString &cachePath) const;
+    void writeToDiskCache(const QString &cachePath, const QByteArray &bytes);
+    void evictIfNeededLocked();
+
+    IMaImageFetcher *m_fetcher = nullptr;
+    mutable QMutex m_mutex;
+    QUrl m_serverBaseUrl;
+    QString m_accessToken;
+    QString m_cacheDir;
+};
+
+} // namespace ma

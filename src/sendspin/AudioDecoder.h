@@ -1,0 +1,79 @@
+#pragma once
+
+#include <QByteArray>
+#include <QString>
+
+#include <cstdint>
+
+struct OpusDecoder;
+
+namespace ma {
+
+/**
+ * @brief Decodes FLAC (dr_flac), Opus (libopus), and raw PCM chunks into
+ *        interleaved PCM (16-bit or 32-bit signed LE) suitable for PulseAudio.
+ */
+class AudioDecoder
+{
+public:
+    enum class Codec {
+        None = 0,
+        Flac,
+        Opus,
+        Pcm
+    };
+
+    AudioDecoder();
+    ~AudioDecoder();
+
+    AudioDecoder(const AudioDecoder &) = delete;
+    AudioDecoder &operator=(const AudioDecoder &) = delete;
+
+    bool configure(const QString &codecName,
+                   int sampleRate,
+                   int channels,
+                   int inputBitDepth,
+                   const QByteArray &codecHeader,
+                   int targetOutputBits,
+                   QString *errorOut = nullptr);
+
+    void reset();
+
+    bool decodeChunk(const QByteArray &payload,
+                     QByteArray &pcmOut,
+                     QString *errorOut = nullptr);
+
+    Codec codec() const;
+    int sampleRate() const;
+    int channels() const;
+    int inputBitDepth() const;
+    int outputBitDepth() const;
+
+    static QByteArray buildFlacStreamInfoHeader(int sampleRate, int channels, int bitDepth);
+
+private:
+    bool decodeFlacChunk(const QByteArray &payload, QByteArray &pcmOut, QString *errorOut);
+    bool decodeOpusChunk(const QByteArray &payload, QByteArray &pcmOut, QString *errorOut);
+    bool decodePcmChunk(const QByteArray &payload, QByteArray &pcmOut);
+
+    static void convertS32ToOutput(const int32_t *src,
+                                   size_t sampleCount,
+                                   int sourceBits,
+                                   int targetBits,
+                                   QByteArray &pcmOut);
+    static void convertS16ToOutput(const int16_t *src,
+                                   size_t sampleCount,
+                                   int targetBits,
+                                   QByteArray &pcmOut);
+
+    Codec m_codec = Codec::None;
+    int m_sampleRate = 48000;
+    int m_channels = 2;
+    int m_inputBitDepth = 16;
+    int m_outputBitDepth = 16;
+
+    QByteArray m_flacHeader;
+    OpusDecoder *m_opus = nullptr;
+};
+
+} // namespace ma

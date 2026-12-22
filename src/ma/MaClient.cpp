@@ -1,0 +1,428 @@
+#include "ma/MaClient.h"
+
+#include <QJsonDocument>
+#include <QJsonParseError>
+#include <QVariant>
+
+namespace ma {
+
+MaClient::MaClient(IMaTransport *transport, QObject *parent)
+    : QObject(parent)
+    , m_transport(transport)
+{
+    m_clock.start();
+    m_timeoutTimer.setInterval(1000);
+    connect(&m_timeoutTimer, &QTimer::timeout, this, &MaClient::onTimeoutSweep);
+
+    if (m_transport) {
+        connect(m_transport, &IMaTransport::stateChanged,
+                this, &MaClient::onTransportStateChanged);
+        connect(m_transport, &IMaTransport::connected,
+                this, &MaClient::onTransportConnected);
+        connect(m_transport, &IMaTransport::disconnected,
+                this, &MaClient::onTransportDisconnected);
+        connect(m_transport, &IMaTransport::textMessageReceived,
+                this, &MaClient::onTextMessageReceived);
+        connect(m_transport, &IMaTransport::transportError,
+                this, &MaClient::onTransportError);
+    }
+}
+
+MaClient::~MaClient()
+{
+    m_timeoutTimer.stop();
+    failAllPending(QStringLiteral("Client destroyed"));
+}
+
+MaClient::ClientState MaClient::state() const
+{
+    return m_state;
+}
+
+int MaClient::schemaVersion() const
+{
+    return m_schemaVersion;
+}
+
+QString MaClient::serverVersion() const
+{
+    return m_serverVersion;
+}
+
+QString MaClient::serverId() const
+{
+    return m_serverId;
+}
+
+QString MaClient::lastError() const
+{
+    return m_lastError;
+}
+
+QUrl MaClient::serverBaseUrl() const
+{
+    return m_serverBaseUrl;
+}
+
+QString MaClient::accessToken() const
+{
+    return m_accessToken;
+}
+
+QUrl MaClient::buildWebSocketUrl(const QUrl &baseUrl)
+{
+    if (!baseUrl.isValid() || baseUrl.host().isEmpty()) {
+        return QUrl();
+    }
+    QUrl wsUrl = baseUrl;
+    const QString scheme = wsUrl.scheme().toLower();
+    if (scheme == QLatin1String("https")) {
+        wsUrl.setScheme(QStringLiteral("wss"));
+    } else if (scheme == QLatin1String("http") || scheme.isEmpty()) {
+        wsUrl.setScheme(QStringLiteral("ws"));
+    }
+    QString path = wsUrl.path();
+    while (path.endsWith(QLatin1Char('/'))) {
+        path.chop(1);
+    }
+    if (!path.endsWith(QLatin1String("/ws"))) {
+        path.append(QStringLiteral("/ws"));
+    }
+    wsUrl.setPath(path);
+    return wsUrl;
+}
+
+void MaClient::connectAndAuthenticate(const QUrl &baseUrl, const QString &accessToken)
+{
+    failAllPending(QStringLiteral("Reconnecting"));
+    m_serverBaseUrl = baseUrl;
+    m_accessToken = accessToken;
+    m_schemaVersion = 0;
+    m_serverVersion.clear();
+    m_serverId.clear();
+    emit serverInfoChanged();
+    setLastError(QString());
+
+    const QUrl wsUrl = buildWebSocketUrl(baseUrl);
+    if (!wsUrl.isValid()) {
+        setLastError(QStringLiteral("Invalid Music Assistant server URL"));
+        setState(ClientState::Disconnected);
+        return;
+    }
+    if (!m_transport) {
+        setLastError(QStringLiteral("Transport is not initialized"));
+        setState(ClientState::Disconnected);
+        return;
+    }
+
+    setState(ClientState::Connecting);
+    m_transport->connectToServer(wsUrl);
+}
+
+void MaClient::disconnectFromServer()
+{
+    m_timeoutTimer.stop();
+    failAllPending(QStringLiteral("Disconnected"));
+    if (m_transport) {
+        m_transport->disconnectFromServer();
+    }
+    setState(ClientState::Disconnected);
+}
+
+QString MaClient::sendCommand(const QString &command,
+                              const QJsonObject &args,
+                              ResponseCallback callback,
+                              int timeoutMs)
+{
+    if (!m_transport || m_transport->state() != IMaTransport::ConnectionState::Connected) {
+        if (callback) {
+            callback(QJsonValue(), QStringLiteral("Not connected to server"));
+        }
+        return QString();
+    }
+
+    const QString messageId = QString::number(m_nextMessageId++);
+    QJsonObject msg;
+    msg.insert(QStringLiteral("message_id"), messageId);
+    msg.insert(QStringLiteral("command"), command);
+    if (!args.isEmpty()) {
+        msg.insert(QStringLiteral("args"), args);
+    }
+
+    PendingCall call;
+    call.command = command;
+    call.callback = std::move(callback);
+    call.deadlineMs = m_clock.elapsed() + qMax(1000, timeoutMs);
+    m_pendingCalls.insert(messageId, std::move(call));
+
+    if (!m_timeoutTimer.isActive()) {
+        m_timeoutTimer.start();
+    }
+
+    const QString json = QString::fromUtf8(QJsonDocument(msg).toJson(QJsonDocument::Compact));
+    m_transport->sendTextMessage(json);
+    return messageId;
+}
+
+void MaClient::onTransportStateChanged(IMaTransport::ConnectionState transportState)
+{
+    if (transportState == IMaTransport::ConnectionState::Connecting
+        && m_state != ClientState::AuthFailed
+        && m_state != ClientState::SchemaUnsupported) {
+        setState(ClientState::Connecting);
+    }
+}
+
+void MaClient::onTransportConnected()
+{
+    setState(ClientState::Authenticating);
+    sendAuthCommand();
+}
+
+void MaClient::onTransportDisconnected(const QString &reason)
+{
+    m_timeoutTimer.stop();
+    failAllPending(reason.isEmpty() ? QStringLiteral("Connection closed") : reason);
+
+    if (m_state != ClientState::AuthFailed && m_state != ClientState::SchemaUnsupported) {
+        if (!reason.isEmpty()) {
+            setLastError(reason);
+        }
+        setState(ClientState::Disconnected);
+    }
+}
+
+void MaClient::onTransportError(const QString &errorMessage)
+{
+    setLastError(errorMessage);
+}
+
+void MaClient::sendAuthCommand()
+{
+    QJsonObject args;
+    args.insert(QStringLiteral("token"), m_accessToken);
+
+    sendCommand(QStringLiteral("auth"), args, [this](const QJsonValue &result, const QString &error) {
+        if (!error.isEmpty()) {
+            if (m_transport) {
+                m_transport->haltReconnect();
+            }
+            setLastError(error);
+            setState(ClientState::AuthFailed);
+            emit authenticationFailed(error);
+            return;
+        }
+
+        if (result.isObject()) {
+            const QJsonObject resObj = result.toObject();
+            if (resObj.contains(QStringLiteral("authenticated"))
+                && !resObj.value(QStringLiteral("authenticated")).toBool(true)) {
+                const QString msg = QStringLiteral("Authentication rejected by server");
+                if (m_transport) {
+                    m_transport->haltReconnect();
+                }
+                setLastError(msg);
+                setState(ClientState::AuthFailed);
+                emit authenticationFailed(msg);
+                return;
+            }
+        }
+
+        setState(ClientState::CheckingServerInfo);
+        sendServerInfoCommand();
+    });
+}
+
+void MaClient::sendServerInfoCommand()
+{
+    sendCommand(QStringLiteral("server/info"), QJsonObject(),
+                [this](const QJsonValue &result, const QString &error) {
+        if (!error.isEmpty()) {
+            if (m_schemaVersion >= kMinSchemaVersion) {
+                // Server already sent unsolicited ServerInfoMessage on connect.
+                setState(ClientState::Ready);
+                QJsonObject info;
+                info.insert(QStringLiteral("schema_version"), m_schemaVersion);
+                info.insert(QStringLiteral("server_version"), m_serverVersion);
+                info.insert(QStringLiteral("server_id"), m_serverId);
+                emit authenticated(info);
+                return;
+            }
+            setLastError(error);
+            setState(ClientState::Disconnected);
+            return;
+        }
+
+        if (!result.isObject()) {
+            const QString msg = QStringLiteral("Invalid server/info response");
+            setLastError(msg);
+            setState(ClientState::SchemaUnsupported);
+            emit schemaTooOld(0, kMinSchemaVersion);
+            return;
+        }
+
+        const QJsonObject info = result.toObject();
+        handleServerInfoObject(info);
+        if (m_schemaVersion < kMinSchemaVersion) {
+            if (m_transport) {
+                m_transport->haltReconnect();
+            }
+            const QString msg = QStringLiteral("Server schema version %1 is older than required %2")
+                                    .arg(m_schemaVersion)
+                                    .arg(kMinSchemaVersion);
+            setLastError(msg);
+            setState(ClientState::SchemaUnsupported);
+            emit schemaTooOld(m_schemaVersion, kMinSchemaVersion);
+            return;
+        }
+
+        setLastError(QString());
+        setState(ClientState::Ready);
+        emit authenticated(info);
+    });
+}
+
+void MaClient::handleServerInfoObject(const QJsonObject &info)
+{
+    m_schemaVersion = info.value(QStringLiteral("schema_version")).toInt(m_schemaVersion);
+    if (info.contains(QStringLiteral("server_version"))) {
+        m_serverVersion = info.value(QStringLiteral("server_version")).toString();
+    }
+    if (info.contains(QStringLiteral("server_id"))) {
+        m_serverId = info.value(QStringLiteral("server_id")).toString();
+    }
+    emit serverInfoChanged();
+}
+
+void MaClient::onTextMessageReceived(const QString &message)
+{
+    QJsonParseError parseErr;
+    const QJsonDocument doc = QJsonDocument::fromJson(message.toUtf8(), &parseErr);
+    if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+        return;
+    }
+
+    const QJsonObject obj = doc.object();
+
+    if (obj.contains(QStringLiteral("message_id"))) {
+        const QString msgId = obj.value(QStringLiteral("message_id")).toVariant().toString();
+        if (!m_pendingCalls.contains(msgId)) {
+            return;
+        }
+        const PendingCall call = m_pendingCalls.take(msgId);
+        if (m_pendingCalls.isEmpty()) {
+            m_timeoutTimer.stop();
+        }
+
+        if (obj.contains(QStringLiteral("error_code")) && !obj.value(QStringLiteral("error_code")).isNull()) {
+            const QString errCode = obj.value(QStringLiteral("error_code")).toVariant().toString();
+            const QString details = obj.value(QStringLiteral("details")).toString();
+            const QString errMsg = !details.isEmpty()
+                                       ? details
+                                       : QStringLiteral("Server error (%1)").arg(errCode);
+            if (call.callback) {
+                call.callback(QJsonValue(), errMsg);
+            }
+            return;
+        }
+
+        if (call.callback) {
+            call.callback(obj.value(QStringLiteral("result")), QString());
+        }
+        return;
+    }
+
+    if (obj.contains(QStringLiteral("event"))) {
+        handleEventMessage(obj);
+        return;
+    }
+
+    if (obj.contains(QStringLiteral("schema_version")) || obj.contains(QStringLiteral("server_version"))) {
+        handleServerInfoObject(obj);
+    }
+}
+
+void MaClient::handleEventMessage(const QJsonObject &msg)
+{
+    const QString eventName = msg.value(QStringLiteral("event")).toString();
+    const QString objectId = msg.value(QStringLiteral("object_id")).toVariant().toString();
+    const QJsonValue data = msg.value(QStringLiteral("data"));
+
+    emit eventReceived(eventName, objectId, data);
+
+    if (eventName == QLatin1String("player_added")) {
+        emit playerAdded(data.toObject());
+    } else if (eventName == QLatin1String("player_updated")) {
+        emit playerUpdated(data.toObject());
+    } else if (eventName == QLatin1String("player_removed")) {
+        emit playerRemoved(objectId.isEmpty() ? data.toVariant().toString() : objectId);
+    } else if (eventName == QLatin1String("queue_added")) {
+        emit queueAdded(data.toObject());
+    } else if (eventName == QLatin1String("queue_updated")) {
+        emit queueUpdated(data.toObject());
+    } else if (eventName == QLatin1String("queue_items_updated")) {
+        emit queueItemsUpdated(data.toObject());
+    } else if (eventName == QLatin1String("media_item_added")) {
+        emit mediaItemAdded(data);
+    } else if (eventName == QLatin1String("media_item_updated")) {
+        emit mediaItemUpdated(data);
+    } else if (eventName == QLatin1String("media_item_deleted")) {
+        emit mediaItemDeleted(data);
+    }
+}
+
+void MaClient::onTimeoutSweep()
+{
+    const qint64 now = m_clock.elapsed();
+    QStringList expiredIds;
+    for (auto it = m_pendingCalls.cbegin(); it != m_pendingCalls.cend(); ++it) {
+        if (now >= it->deadlineMs) {
+            expiredIds.append(it.key());
+        }
+    }
+    for (const QString &id : expiredIds) {
+        const PendingCall call = m_pendingCalls.take(id);
+        if (call.callback) {
+            call.callback(QJsonValue(),
+                          QStringLiteral("Request '%1' timed out").arg(call.command));
+        }
+    }
+    if (m_pendingCalls.isEmpty()) {
+        m_timeoutTimer.stop();
+    }
+}
+
+void MaClient::failAllPending(const QString &reason)
+{
+    if (m_pendingCalls.isEmpty()) {
+        return;
+    }
+    const QHash<QString, PendingCall> pending = m_pendingCalls;
+    m_pendingCalls.clear();
+    m_timeoutTimer.stop();
+    for (auto it = pending.cbegin(); it != pending.cend(); ++it) {
+        if (it->callback) {
+            it->callback(QJsonValue(), reason);
+        }
+    }
+}
+
+void MaClient::setState(ClientState state)
+{
+    if (m_state == state) {
+        return;
+    }
+    m_state = state;
+    emit stateChanged(m_state);
+}
+
+void MaClient::setLastError(const QString &error)
+{
+    if (m_lastError == error) {
+        return;
+    }
+    m_lastError = error;
+    emit lastErrorChanged();
+}
+
+} // namespace ma

@@ -1,0 +1,253 @@
+#include "transport/MaHttpClient.h"
+
+#include "app/SettingsStore.h"
+#include "transport/TlsUtils.h"
+
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMutexLocker>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QPointer>
+#include <QThread>
+
+namespace ma {
+
+namespace {
+constexpr auto kUserAgent = "harbour-music-assistant/0.1.0";
+} // namespace
+
+MaHttpClient::MaHttpClient(SettingsStore *settings, QObject *parent)
+    : QObject(parent)
+    , m_settings(settings)
+    , m_nam(new QNetworkAccessManager(this))
+{
+}
+
+MaHttpClient::~MaHttpClient() = default;
+
+void MaHttpClient::login(const QUrl &baseUrl,
+                         const QString &username,
+                         const QString &password,
+                         LoginCallback callback)
+{
+    if (!baseUrl.isValid()) {
+        callback(QString(), QStringLiteral("Invalid server URL"));
+        return;
+    }
+
+    QUrl loginUrl = baseUrl;
+    QString path = loginUrl.path();
+    while (path.endsWith(QLatin1Char('/'))) {
+        path.chop(1);
+    }
+    loginUrl.setPath(path + QStringLiteral("/auth/login"));
+
+    QNetworkRequest req(loginUrl);
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setRawHeader("User-Agent", kUserAgent);
+    req.setAttribute(QNetworkRequest::FollowRedirectsAttribute, true);
+
+    QJsonObject credentials;
+    credentials.insert(QStringLiteral("username"), username);
+    credentials.insert(QStringLiteral("password"), password);
+
+    QJsonObject body;
+    body.insert(QStringLiteral("provider_id"), QStringLiteral("builtin"));
+    body.insert(QStringLiteral("credentials"), credentials);
+    body.insert(QStringLiteral("device_name"), QStringLiteral("harbour-music-assistant"));
+    const QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
+
+    QNetworkReply *reply = m_nam->post(req, payload);
+    QPointer<MaHttpClient> guard(this);
+
+    auto sslRejected = std::make_shared<bool>(false);
+    connect(reply, &QNetworkReply::sslErrors, this,
+            [guard, reply, sslRejected](const QList<QSslError> &errors) {
+        if (!guard) {
+            return;
+        }
+        if (!guard->handleSslErrors(reply, errors, true)) {
+            *sslRejected = true;
+            reply->abort();
+        }
+    });
+
+    connect(reply, &QNetworkReply::finished, this, [reply, callback, sslRejected]() {
+        const QByteArray responseData = reply->readAll();
+        const QNetworkReply::NetworkError netErr = reply->error();
+        const QString errStr = reply->errorString();
+        const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        reply->deleteLater();
+
+        if (*sslRejected) {
+            callback(QString(), QStringLiteral("TLS certificate is not trusted"));
+            return;
+        }
+        if (netErr != QNetworkReply::NoError && responseData.isEmpty()) {
+            callback(QString(), errStr);
+            return;
+        }
+
+        QJsonParseError parseErr;
+        const QJsonDocument doc = QJsonDocument::fromJson(responseData, &parseErr);
+        if (parseErr.error == QJsonParseError::NoError && doc.isObject()) {
+            const QJsonObject obj = doc.object();
+            QString token = obj.value(QStringLiteral("access_token")).toString();
+            if (token.isEmpty()) {
+                token = obj.value(QStringLiteral("token")).toString();
+            }
+            if (!token.isEmpty()) {
+                callback(token, QString());
+                return;
+            }
+            const QString detail = obj.value(QStringLiteral("detail")).toString();
+            if (!detail.isEmpty()) {
+                callback(QString(), detail);
+                return;
+            }
+            const QString errorMsg = obj.value(QStringLiteral("error")).toString();
+            if (!errorMsg.isEmpty()) {
+                callback(QString(), errorMsg);
+                return;
+            }
+            const QString message = obj.value(QStringLiteral("message")).toString();
+            if (!message.isEmpty()) {
+                callback(QString(), message);
+                return;
+            }
+        }
+
+        if (statusCode == 401 || statusCode == 403) {
+            callback(QString(), QStringLiteral("Invalid username or password"));
+            return;
+        }
+        if (netErr != QNetworkReply::NoError) {
+            callback(QString(), errStr);
+            return;
+        }
+        callback(QString(), QStringLiteral("Login response did not contain an access token"));
+    });
+}
+
+void MaHttpClient::fetchImage(const QUrl &url,
+                              const QString &authToken,
+                              const QUrl &serverBaseUrl,
+                              ImageCallback callback)
+{
+    quint64 id = 0;
+    {
+        QMutexLocker locker(&m_mutex);
+        id = m_nextRequestId++;
+        m_pendingImageCallbacks.insert(id, std::move(callback));
+    }
+
+    if (QThread::currentThread() == thread()) {
+        startImageFetch(id, url, authToken, serverBaseUrl);
+    } else {
+        QMetaObject::invokeMethod(this,
+                                  "startImageFetch",
+                                  Qt::QueuedConnection,
+                                  Q_ARG(quint64, id),
+                                  Q_ARG(QUrl, url),
+                                  Q_ARG(QString, authToken),
+                                  Q_ARG(QUrl, serverBaseUrl));
+    }
+}
+
+void MaHttpClient::startImageFetch(quint64 requestId,
+                                   const QUrl &url,
+                                   const QString &authToken,
+                                   const QUrl &serverBaseUrl)
+{
+    ImageCallback callback;
+    {
+        QMutexLocker locker(&m_mutex);
+        callback = m_pendingImageCallbacks.take(requestId);
+    }
+    if (!callback) {
+        return;
+    }
+
+    if (!url.isValid()) {
+        callback(QByteArray(), QStringLiteral("Invalid artwork URL"));
+        return;
+    }
+
+    QNetworkRequest req(url);
+    req.setRawHeader("User-Agent", kUserAgent);
+    req.setAttribute(QNetworkRequest::FollowRedirectsAttribute, true);
+
+    if (!authToken.isEmpty() && isSameServerOrigin(url, serverBaseUrl)) {
+        req.setRawHeader("Authorization", QByteArray("Bearer ") + authToken.toUtf8());
+    }
+
+    QNetworkReply *reply = m_nam->get(req);
+    QPointer<MaHttpClient> guard(this);
+
+    connect(reply, &QNetworkReply::sslErrors, this,
+            [guard, reply](const QList<QSslError> &errors) {
+        if (!guard) {
+            return;
+        }
+        if (!guard->handleSslErrors(reply, errors, false)) {
+            reply->abort();
+        }
+    });
+
+    connect(reply, &QNetworkReply::finished, this, [reply, callback]() {
+        const QByteArray bytes = reply->readAll();
+        const QNetworkReply::NetworkError netErr = reply->error();
+        const QString errStr = reply->errorString();
+        reply->deleteLater();
+
+        if (netErr != QNetworkReply::NoError) {
+            callback(QByteArray(), errStr);
+            return;
+        }
+        if (bytes.isEmpty()) {
+            callback(QByteArray(), QStringLiteral("Empty image response"));
+            return;
+        }
+        callback(bytes, QString());
+    });
+}
+
+bool MaHttpClient::handleSslErrors(QNetworkReply *reply,
+                                   const QList<QSslError> &errors,
+                                   bool emitPrompt)
+{
+    const QUrl url = reply->url();
+    const QString hostPort = TlsUtils::hostPortKey(url);
+    const QSslCertificate cert = TlsUtils::extractPeerCertificate(
+        errors, reply->sslConfiguration().peerCertificate());
+    const QString fingerprint = TlsUtils::sha256Fingerprint(cert);
+
+    if (m_settings && !fingerprint.isEmpty()
+        && m_settings->trustedCertFingerprint(hostPort) == fingerprint) {
+        reply->ignoreSslErrors(errors);
+        return true;
+    }
+
+    if (emitPrompt) {
+        emit tlsCertificateUntrusted(hostPort,
+                                     fingerprint,
+                                     TlsUtils::formatCertSubject(cert),
+                                     TlsUtils::summarizeSslErrors(errors));
+    }
+    return false;
+}
+
+bool MaHttpClient::isSameServerOrigin(const QUrl &candidate, const QUrl &serverBaseUrl) const
+{
+    if (!serverBaseUrl.isValid()) {
+        return false;
+    }
+    if (candidate.host().compare(serverBaseUrl.host(), Qt::CaseInsensitive) != 0) {
+        return false;
+    }
+    return TlsUtils::hostPortKey(candidate) == TlsUtils::hostPortKey(serverBaseUrl);
+}
+
+} // namespace ma

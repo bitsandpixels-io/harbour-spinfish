@@ -1,0 +1,208 @@
+#include "sendspin/AudioOutputSink.h"
+
+#include "sendspin/ClockSyncFilter.h"
+#include "sendspin/JitterBuffer.h"
+
+#include <QAudioDeviceInfo>
+#include <QAudioOutput>
+
+#include <algorithm>
+#include <cstring>
+
+namespace ma {
+
+JitterIODevice::JitterIODevice(JitterBuffer *jitter,
+                               const ClockSyncFilter *clock,
+                               QAudioOutput *ownerOutput,
+                               QObject *parent)
+    : QIODevice(parent)
+    , m_jitter(jitter)
+    , m_clock(clock)
+    , m_output(ownerOutput)
+{
+}
+
+void JitterIODevice::setBytesPerSecond(int bytesPerSec)
+{
+    m_bytesPerSecond = std::max(8000, bytesPerSec);
+}
+
+qint64 JitterIODevice::bytesAvailable() const
+{
+    return 65536 + QIODevice::bytesAvailable();
+}
+
+qint64 JitterIODevice::readData(char *data, qint64 maxlen)
+{
+    if (!data || maxlen <= 0) {
+        return 0;
+    }
+    if (!m_jitter || !m_clock) {
+        std::memset(data, 0, static_cast<size_t>(maxlen));
+        return maxlen;
+    }
+
+    int64_t outputLatencyUs = 0;
+    if (m_output && m_bytesPerSecond > 0) {
+        const int bufSz = m_output->bufferSize();
+        const int freeBytes = m_output->bytesFree();
+        const int queuedBytes = std::max(0, bufSz - freeBytes);
+        outputLatencyUs = (static_cast<int64_t>(queuedBytes) * 1000000LL) / m_bytesPerSecond;
+        const int periodBytes = m_output->periodSize();
+        if (periodBytes > 0) {
+            outputLatencyUs += (static_cast<int64_t>(periodBytes) * 1000000LL) / (m_bytesPerSecond * 2LL);
+        }
+    }
+
+    const size_t readCount = m_jitter->pull(reinterpret_cast<uint8_t *>(data),
+                                            static_cast<size_t>(maxlen),
+                                            m_clock->nowLocalUs(),
+                                            outputLatencyUs);
+    return static_cast<qint64>(readCount);
+}
+
+qint64 JitterIODevice::writeData(const char *, qint64)
+{
+    return -1;
+}
+
+AudioOutputSink::AudioOutputSink(JitterBuffer *jitter,
+                                 const ClockSyncFilter *clock,
+                                 QObject *parent)
+    : QObject(parent)
+    , m_jitter(jitter)
+    , m_clock(clock)
+{
+}
+
+AudioOutputSink::~AudioOutputSink()
+{
+    stopStream();
+}
+
+int AudioOutputSink::negotiateOutputBits(int sampleRate, int channels, int requestedBits)
+{
+    const QAudioDeviceInfo dev = QAudioDeviceInfo::defaultOutputDevice();
+    if (dev.isNull()) {
+        return (requestedBits >= 24) ? 32 : 16;
+    }
+
+    auto supports = [&](int bits) {
+        QAudioFormat fmt;
+        fmt.setSampleRate(sampleRate > 0 ? sampleRate : 48000);
+        fmt.setChannelCount(channels > 0 ? channels : 2);
+        fmt.setSampleSize(bits);
+        fmt.setCodec(QStringLiteral("audio/pcm"));
+        fmt.setByteOrder(QAudioFormat::LittleEndian);
+        fmt.setSampleType(QAudioFormat::SignedInt);
+        return dev.isFormatSupported(fmt);
+    };
+
+    if (requestedBits >= 24 && supports(32)) {
+        return 32;
+    }
+    if (supports(16)) {
+        return 16;
+    }
+    return 16;
+}
+
+void AudioOutputSink::startStream(int sampleRate, int channels, int outputBits, int bufferMs)
+{
+    stopStream();
+
+    const int sr = sampleRate > 0 ? sampleRate : 48000;
+    const int ch = channels > 0 ? channels : 2;
+    const int bits = (outputBits == 32) ? 32 : 16;
+
+    QAudioFormat fmt;
+    fmt.setSampleRate(sr);
+    fmt.setChannelCount(ch);
+    fmt.setSampleSize(bits);
+    fmt.setCodec(QStringLiteral("audio/pcm"));
+    fmt.setByteOrder(QAudioFormat::LittleEndian);
+    fmt.setSampleType(QAudioFormat::SignedInt);
+
+    QAudioDeviceInfo dev = QAudioDeviceInfo::defaultOutputDevice();
+    if (!dev.isNull() && !dev.isFormatSupported(fmt)) {
+        fmt.setSampleSize(16);
+        if (!dev.isFormatSupported(fmt)) {
+            fmt = dev.nearestFormat(fmt);
+        }
+    }
+
+    m_expectingStop = false;
+    m_audioOutput.reset(new QAudioOutput(dev, fmt, this));
+    // Keep PulseAudio internal buffer modest (<= 120 ms) while JitterBuffer holds the main cushion.
+    const int deviceBufferMs = std::max(40, std::min(120, bufferMs / 2));
+    const int bytesPerSec = fmt.sampleRate() * fmt.channelCount() * (fmt.sampleSize() / 8);
+    m_audioOutput->setBufferSize((bytesPerSec * deviceBufferMs) / 1000);
+
+    connect(m_audioOutput.get(), &QAudioOutput::stateChanged,
+            this, &AudioOutputSink::onAudioStateChanged);
+
+    m_ioDevice.reset(new JitterIODevice(m_jitter, m_clock, m_audioOutput.get(), this));
+    m_ioDevice->setBytesPerSecond(bytesPerSec);
+    m_ioDevice->open(QIODevice::ReadOnly | QIODevice::Unbuffered);
+
+    applyEffectiveVolume();
+    m_audioOutput->start(m_ioDevice.get());
+
+    if (m_audioOutput->error() != QAudio::NoError) {
+        emit audioError(QStringLiteral("Audio output start error (%1)")
+                            .arg(static_cast<int>(m_audioOutput->error())));
+        return;
+    }
+
+    emit streamStarted(fmt.sampleRate(), fmt.channelCount(), fmt.sampleSize());
+}
+
+void AudioOutputSink::stopStream()
+{
+    m_expectingStop = true;
+    if (m_audioOutput) {
+        disconnect(m_audioOutput.get(), &QAudioOutput::stateChanged,
+                   this, &AudioOutputSink::onAudioStateChanged);
+        m_audioOutput->stop();
+        m_audioOutput.reset();
+    }
+    if (m_ioDevice) {
+        m_ioDevice->close();
+        m_ioDevice.reset();
+    }
+    emit streamStopped();
+}
+
+void AudioOutputSink::setVolume(double linearVolume)
+{
+    m_linearVolume = std::max(0.0, std::min(1.0, linearVolume));
+    applyEffectiveVolume();
+}
+
+void AudioOutputSink::setMuted(bool muted)
+{
+    m_muted = muted;
+    applyEffectiveVolume();
+}
+
+void AudioOutputSink::applyEffectiveVolume()
+{
+    if (!m_audioOutput) {
+        return;
+    }
+    m_audioOutput->setVolume(m_muted ? 0.0 : m_linearVolume);
+}
+
+void AudioOutputSink::onAudioStateChanged(QAudio::State state)
+{
+    if (m_expectingStop) {
+        return;
+    }
+    if (state == QAudio::SuspendedState) {
+        emit interruptedBySystem();
+    } else if (state == QAudio::StoppedState && m_audioOutput && m_audioOutput->error() != QAudio::NoError) {
+        emit interruptedBySystem();
+    }
+}
+
+} // namespace ma

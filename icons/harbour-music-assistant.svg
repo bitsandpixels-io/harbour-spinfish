@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 172 172" width="172" height="172">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0D6E8A"/>
+      <stop offset="55%" stop-color="#11999E"/>
+      <stop offset="100%" stop-color="#30E3CA"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.0"/>
+    </linearGradient>
+  </defs>
+  <!-- Sailfish-style squircle with subtle top-left/bottom-right asymmetry -->
+  <path d="M 86 6 C 142 6 166 30 166 86 C 166 142 142 166 86 166 L 26 166 C 14 166 6 158 6 146 L 6 86 C 6 30 30 6 86 6 Z"
+        fill="url(#bg)"/>
+  <path d="M 86 6 C 142 6 166 30 166 86 C 166 96 165 104 163 112 C 132 84 68 72 6 94 L 6 86 C 6 30 30 6 86 6 Z"
+        fill="url(#shine)"/>
+  <!-- Soundwave + stylized play/music motif -->
+  <g fill="#FFFFFF">
+    <!-- Left equalizer bar -->
+    <rect x="42" y="70" width="12" height="32" rx="6" opacity="0.9"/>
+    <!-- Center-left tall bar -->
+    <rect x="64" y="44" width="12" height="84" rx="6"/>
+    <!-- Center-right bar -->
+    <rect x="86" y="56" width="12" height="60" rx="6" opacity="0.95"/>
+    <!-- Play / stream arrow on the right -->
+    <path d="M 110 62 C 110 58 114.5 55.5 118 57.5 L 140 78.5 C 143.5 81.8 143.5 87.2 140 90.5 L 118 111.5 C 114.5 113.5 110 111 110 107 Z"/>
+  </g>
+</svg>
