@@ -1,5 +1,21 @@
 cmake_minimum_required(VERSION 3.16)
-project(harbour-music-assistant VERSION 0.1.0 LANGUAGES C CXX)
+
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" _raw_app_version)
+string(STRIP "${_raw_app_version}" APP_VERSION)
+if(NOT APP_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+    message(FATAL_ERROR "Invalid VERSION '${APP_VERSION}': expected MAJOR.MINOR.PATCH")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/VERSION"
+)
+
+project(harbour-music-assistant VERSION "${APP_VERSION}" LANGUAGES C CXX)
+
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/AppVersion.h.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/AppVersion.h"
+    @ONLY
+)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -115,6 +131,7 @@ add_library(harbour_ma_core STATIC
 )
 
 target_include_directories(harbour_ma_core PUBLIC
+    ${CMAKE_CURRENT_BINARY_DIR}/generated
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/dr_flac
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/opus/include

@@ -3,6 +3,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+"${ROOT_DIR}/scripts/sync-version.sh" --check
+
 SIGN_PACKAGES="${SIGN_PACKAGES:-0}"
 RUN_TESTS="${RUN_TESTS:-1}"
 TARGETS=()

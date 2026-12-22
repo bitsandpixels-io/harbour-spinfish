@@ -1,5 +1,7 @@
 #include "sendspin/SendspinPlayer.h"
 
+#include "AppVersion.h"
+
 #include "app/SecretStore.h"
 #include "app/SettingsStore.h"
 #include "sendspin/AudioOutputSink.h"
@@ -805,7 +807,7 @@ void SendspinPlayer::sendClientHello()
     QJsonObject deviceInfo;
     deviceInfo.insert(QStringLiteral("product_name"), QSysInfo::prettyProductName());
     deviceInfo.insert(QStringLiteral("manufacturer"), QSysInfo::productType());
-    deviceInfo.insert(QStringLiteral("software_version"), QStringLiteral("0.1.0"));
+    deviceInfo.insert(QStringLiteral("software_version"), QStringLiteral(APP_VERSION));
 
     QJsonObject payload;
     payload.insert(QStringLiteral("client_id"), clientId);

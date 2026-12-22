@@ -1,5 +1,6 @@
 #include "transport/MaHttpClient.h"
 
+#include "AppVersion.h"
 #include "app/SettingsStore.h"
 #include "transport/TlsUtils.h"
 
@@ -15,7 +16,7 @@
 namespace ma {
 
 namespace {
-constexpr auto kUserAgent = "harbour-music-assistant/0.1.0";
+constexpr auto kUserAgent = "harbour-music-assistant/" APP_VERSION;
 } // namespace
 
 MaHttpClient::MaHttpClient(SettingsStore *settings, QObject *parent)

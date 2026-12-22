@@ -11,6 +11,7 @@
 #include <QQuickView>
 #include <memory>
 
+#include "AppVersion.h"
 #include "app/AppController.h"
 #include "ma/BrowseModel.h"
 #include "ma/HomeModel.h"
@@ -34,6 +35,7 @@ int main(int argc, char *argv[])
     // any QStandardPaths or Sailfish.Secrets calls.
     QCoreApplication::setOrganizationName(QStringLiteral("org.musicassistant"));
     QCoreApplication::setApplicationName(QStringLiteral("harbour-music-assistant"));
+    QCoreApplication::setApplicationVersion(QStringLiteral(APP_VERSION));
 
     qmlRegisterUncreatableType<ma::IMaTransport>("harbour.musicassistant", 1, 0, "IMaTransport",
                                                  QStringLiteral("Enum container"));

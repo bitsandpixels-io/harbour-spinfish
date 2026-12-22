@@ -1,10 +1,12 @@
 #include <QtTest/QtTest>
 
+#include "AppVersion.h"
 #include "app/AppController.h"
 #include "transport/TlsUtils.h"
 
 #include <QQmlComponent>
 #include <QQmlEngine>
+#include <QRegularExpression>
 #include <QSslCertificate>
 
 class SmokeTest : public QObject
@@ -46,6 +48,17 @@ private slots:
     {
         QCOMPARE(ma::TlsUtils::formatCertSubject(QSslCertificate()),
                  QStringLiteral("Unknown Certificate"));
+    }
+
+    void appVersionMatchesSemver()
+    {
+        const QString version = QStringLiteral(APP_VERSION);
+        const QRegularExpression semverRe(QStringLiteral("^\\d+\\.\\d+\\.\\d+$"));
+        QVERIFY2(semverRe.match(version).hasMatch(), qPrintable(version));
+        QCOMPARE(version, QStringLiteral("%1.%2.%3")
+                              .arg(APP_VERSION_MAJOR)
+                              .arg(APP_VERSION_MINOR)
+                              .arg(APP_VERSION_PATCH));
     }
 };
 

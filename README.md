@@ -36,3 +36,18 @@ sfdk config --global --push package.signing-passphrase-file /path/to/passphrase.
 ```
 
 Set `SFDK_BIN=/path/to/sfdk` or `SFOS_VERSION=<version>` if needed.
+
+## Version Management
+
+The single source of truth for the application version is [`VERSION`](VERSION). CMake reads `VERSION` at configure time to generate `AppVersion.h` for C++ (`QCoreApplication::applicationVersion()`, HTTP `User-Agent`, and Sendspin `software_version`).
+
+```bash
+# Verify VERSION and RPM spec are in sync
+./scripts/sync-version.sh --check
+
+# Propagate manual edits to VERSION into rpm/harbour-music-assistant.spec
+./scripts/sync-version.sh
+
+# Bump version (patch | minor | major | X.Y.Z), sync spec, commit, and create annotated tag vX.Y.Z
+./scripts/bump-version.sh patch -m "Bug fixes and stability improvements"
+```
