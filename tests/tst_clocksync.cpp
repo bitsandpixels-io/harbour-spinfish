@@ -2,6 +2,9 @@
 
 #include "sendspin/ClockSyncFilter.h"
 
+#include <atomic>
+#include <thread>
+
 class ClockSyncTest : public QObject
 {
     Q_OBJECT
@@ -39,6 +42,40 @@ private slots:
         const int64_t mappedServer = filter.localToServerUs(localTest);
         const int64_t mappedBack = filter.serverToLocalUs(mappedServer);
         QVERIFY(qAbs(mappedBack - localTest) <= 2);
+    }
+
+    void concurrentReaderWriterStressTest()
+    {
+        ma::ClockSyncFilter filter;
+        std::atomic<bool> stop{false};
+
+        std::thread writer([&]() {
+            for (int i = 0; i < 100000; ++i) {
+                if (i % 5000 == 0) {
+                    filter.reset();
+                }
+                const int64_t t1 = 1000000LL + static_cast<int64_t>(i) * 1000LL;
+                const int64_t t2 = t1 + 5000000LL + 1000LL;
+                const int64_t t3 = t2 + 100LL;
+                const int64_t t4 = t1 + 2100LL;
+                filter.addSample(t1, t2, t3, t4);
+            }
+            stop.store(true, std::memory_order_release);
+        });
+
+        std::thread reader([&]() {
+            int64_t sink = 0;
+            while (!stop.load(std::memory_order_acquire)) {
+                sink ^= filter.serverToLocalUs(12345678LL);
+                sink ^= filter.localToServerUs(filter.nowLocalUs());
+                sink ^= filter.offsetUs();
+            }
+            Q_UNUSED(sink)
+        });
+
+        writer.join();
+        reader.join();
+        QVERIFY(true);
     }
 };
 

@@ -42,6 +42,26 @@ private slots:
         QVERIFY(!init.processHandshakeMessage2(m2, p2));
     }
 
+    void sentinelPskMatchesSpecificationAndRejectsAllZeroPeerKey()
+    {
+        QCOMPARE(ma::NoiseSession::defaultSentinelPsk().toHex(),
+                 QByteArray("1b5e24dbc1aed95fc2a5a338a90c05df44bd10f5ec1f4cd66cbf86272767b9d3"));
+
+        QByteArray iPriv, iPub;
+        QVERIFY(ma::NoiseSession::generateStaticKeyPair(iPriv, iPub));
+        const QByteArray zeroPub(ma::NoiseSession::kKeySize, '\0');
+        const QByteArray psk = ma::NoiseSession::defaultSentinelPsk();
+
+        ma::NoiseSession init;
+        QVERIFY(init.initialize(ma::NoiseSession::Role::Initiator,
+                                ma::NoiseSession::CipherSuite::AesGcm,
+                                iPriv, iPub, zeroPub, psk));
+        QByteArray m1;
+        QString err;
+        QVERIFY(!init.createHandshakeMessage1(QByteArray(), m1, &err));
+        QVERIFY(!err.isEmpty());
+    }
+
 private:
     void runRoundTrip(ma::NoiseSession::CipherSuite suite)
     {

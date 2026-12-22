@@ -1,9 +1,11 @@
 #include <QtTest/QtTest>
 
 #include "ma/BrowseModel.h"
+#include "ma/HomeModel.h"
 #include "ma/LibraryListModel.h"
 #include "ma/MaClient.h"
 #include "ma/MaModels.h"
+#include "ma/MediaDetailModel.h"
 #include "ma/PlayerListModel.h"
 #include "ma/QueueListModel.h"
 #include "ma/SearchModel.h"
@@ -13,6 +15,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
+
+#include <memory>
 
 namespace {
 
@@ -120,6 +124,16 @@ private slots:
         QCOMPARE(parsed.libraryItemId, QStringLiteral("42"));
         QVERIFY(parsed.imageUrl.startsWith(QStringLiteral("/imageproxy?")));
         QCOMPARE(ma::MaJson::formatDuration(413.0), QStringLiteral("6:53"));
+
+        QJsonObject podcast{
+            {QStringLiteral("item_id"), QStringLiteral("99")},
+            {QStringLiteral("provider"), QStringLiteral("library")},
+            {QStringLiteral("media_type"), QStringLiteral("podcast")},
+            {QStringLiteral("name"), QStringLiteral("Tech Talk")},
+            {QStringLiteral("uri"), QStringLiteral("library://podcast/99")}
+        };
+        const ma::MediaItem parsedPodcast = ma::MaJson::parseMediaItem(podcast);
+        QCOMPARE(parsedPodcast.subtitle, QStringLiteral("Podcast"));
     }
 
     void playerGroupLeaderResolutionAndPlayMedia()
@@ -257,6 +271,87 @@ private slots:
         emit transport.textMessageReceived(
             QString::fromUtf8(QJsonDocument(evt).toJson(QJsonDocument::Compact)));
         QCOMPARE(lib.data(lib.index(0), ma::LibraryListModel::FavoriteRole).toBool(), true);
+    }
+
+    void modelDestructionWhileRpcPendingIsSafe()
+    {
+        MockMaTransport transport;
+        ma::MaClient client(&transport);
+        client.connectAndAuthenticate(QUrl(QStringLiteral("http://localhost:8095")),
+                                      QStringLiteral("tok"));
+        QCOMPARE(client.state(), ma::MaClient::ClientState::Ready);
+
+        QStringList pendingIds;
+        {
+            auto home = std::make_unique<ma::HomeModel>();
+            home->setClient(&client);
+            home->reload();
+            for (const QJsonObject &cmd : transport.sentCommands) {
+                pendingIds.append(cmd.value(QStringLiteral("message_id")).toString());
+            }
+
+            auto lib = std::make_unique<ma::LibraryListModel>();
+            lib->setClient(&client);
+            lib->setMediaType(QStringLiteral("album"));
+            lib->reload();
+            pendingIds.append(transport.lastCommand().value(QStringLiteral("message_id")).toString());
+
+            auto browse = std::make_unique<ma::BrowseModel>();
+            browse->setClient(&client);
+            browse->reload();
+            pendingIds.append(transport.lastCommand().value(QStringLiteral("message_id")).toString());
+
+            auto search = std::make_unique<ma::SearchModel>();
+            search->setClient(&client);
+            search->setQuery(QStringLiteral("miles"));
+            search->searchNow();
+            pendingIds.append(transport.lastCommand().value(QStringLiteral("message_id")).toString());
+
+            auto detail = std::make_unique<ma::MediaDetailModel>();
+            detail->setClient(&client);
+            detail->setUri(QStringLiteral("library://album/1"));
+            detail->reload();
+            pendingIds.append(transport.lastCommand().value(QStringLiteral("message_id")).toString());
+        } // All 5 models destroyed while RPCs are still in-flight!
+
+        for (const QString &id : pendingIds) {
+            transport.respond(id, QJsonArray{});
+        }
+        client.disconnectFromServer();
+    }
+
+    void playerModelSortedLiveInsertAndDiffedSignals()
+    {
+        MockMaTransport transport;
+        ma::MaClient client(&transport);
+        ma::PlayerListModel players(&client);
+
+        client.connectAndAuthenticate(QUrl(QStringLiteral("http://localhost:8095")),
+                                      QStringLiteral("tok"));
+
+        QJsonObject pB{{QStringLiteral("player_id"), QStringLiteral("b")},
+                       {QStringLiteral("display_name"), QStringLiteral("Zebra")},
+                       {QStringLiteral("available"), true}};
+        QJsonObject pA{{QStringLiteral("player_id"), QStringLiteral("a")},
+                       {QStringLiteral("display_name"), QStringLiteral("Alpha")},
+                       {QStringLiteral("available"), true}};
+        emit transport.textMessageReceived(QString::fromUtf8(QJsonDocument(
+            QJsonObject{{QStringLiteral("event"), QStringLiteral("player_added")},
+                        {QStringLiteral("data"), pB}}).toJson(QJsonDocument::Compact)));
+        emit transport.textMessageReceived(QString::fromUtf8(QJsonDocument(
+            QJsonObject{{QStringLiteral("event"), QStringLiteral("player_added")},
+                        {QStringLiteral("data"), pA}}).toJson(QJsonDocument::Compact)));
+
+        QCOMPARE(players.rowCount(), 2);
+        QCOMPARE(players.data(players.index(0), ma::PlayerListModel::NameRole).toString(), QStringLiteral("Alpha"));
+        QCOMPARE(players.data(players.index(1), ma::PlayerListModel::NameRole).toString(), QStringLiteral("Zebra"));
+
+        QSignalSpy mediaSpy(&players, &ma::PlayerListModel::activeMediaChanged);
+        // Repeating the exact same player update must not re-emit activeMediaChanged.
+        emit transport.textMessageReceived(QString::fromUtf8(QJsonDocument(
+            QJsonObject{{QStringLiteral("event"), QStringLiteral("player_updated")},
+                        {QStringLiteral("data"), pA}}).toJson(QJsonDocument::Compact)));
+        QCOMPARE(mediaSpy.count(), 0);
     }
 };
 

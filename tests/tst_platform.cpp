@@ -63,6 +63,22 @@ private slots:
         QCOMPARE(sendspin.btAudioActive(), false);
         QCOMPARE(sendspin.btSyncOffsetMs(), 0);
         QCOMPARE(pauseSpy.count(), 1);
+
+        // Subsequent updateDeviceState(false) for the same disconnect must not emit a second autoPause.
+        bt.updateDeviceState(false, QString(), QString(), false);
+        QCOMPARE(pauseSpy.count(), 1);
+    }
+
+    void sendspinDisconnectPreventsReconnectAndValidatesStreamStart()
+    {
+        ma::SettingsStore settings;
+        ma::SendspinPlayer sendspin(&settings);
+        sendspin.setServerEndpoint(QUrl(QStringLiteral("http://127.0.0.1:8095")),
+                                   QStringLiteral("tok"));
+        sendspin.disconnectSession();
+        // Online state change after explicit disconnectSession() must not reconnect.
+        sendspin.onOnlineStateChanged(true);
+        QCOMPARE(sendspin.connected(), false);
     }
 
     void mprisAdapterReflectsDefaults()

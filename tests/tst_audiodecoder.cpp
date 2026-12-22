@@ -145,6 +145,42 @@ private slots:
         QCOMPARE(ahead, quint32(20000));
         QCOMPARE(payload, QByteArray("AUDIO"));
     }
+
+    void rejectsOutOfBoundsConfigurationAndUnsupportedPcm()
+    {
+        ma::AudioDecoder dec;
+        QString err;
+        QVERIFY(!dec.configure(QStringLiteral("pcm"), 0, 2, 16, QByteArray(), 16, &err));
+        QVERIFY(!err.isEmpty());
+        err.clear();
+        QVERIFY(!dec.configure(QStringLiteral("pcm"), 48000, 1000000000, 16, QByteArray(), 16, &err));
+        QVERIFY(!err.isEmpty());
+        err.clear();
+        QVERIFY(!dec.configure(QStringLiteral("pcm"), 48000, 2, 128, QByteArray(), 16, &err));
+        QVERIFY(!err.isEmpty());
+        err.clear();
+        QVERIFY(!dec.configure(QStringLiteral("pcm"), 48000, 2, 16, QByteArray(), 24, &err));
+        QVERIFY(!err.isEmpty());
+    }
+
+    void decodesUnalignedPcm16And32Cleanly()
+    {
+        ma::AudioDecoder dec;
+        QString err;
+        QVERIFY(dec.configure(QStringLiteral("pcm"), 48000, 2, 16, QByteArray(), 32, &err));
+
+        // Shift payload by 1 byte inside an allocated buffer to ensure unaligned address.
+        QByteArray raw(5, '\0');
+        raw[1] = static_cast<char>(0x34);
+        raw[2] = static_cast<char>(0x12);
+        raw[3] = static_cast<char>(0x00);
+        raw[4] = static_cast<char>(0x80);
+        const QByteArray unaligned = QByteArray::fromRawData(raw.constData() + 1, 4);
+
+        QByteArray out;
+        QVERIFY(dec.decodeChunk(unaligned, out, &err));
+        QCOMPARE(out.size(), 8);
+    }
 };
 
 QTEST_MAIN(AudioDecoderTest)

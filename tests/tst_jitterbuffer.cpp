@@ -2,6 +2,7 @@
 
 #include "sendspin/JitterBuffer.h"
 
+#include <limits>
 #include <vector>
 
 class JitterBufferTest : public QObject
@@ -53,6 +54,35 @@ private slots:
         for (uint8_t b : out) {
             QCOMPARE(b, uint8_t(0));
         }
+    }
+
+    void handlesExtremeFormatBoundsAndHardResyncWithoutOverflow()
+    {
+        ma::JitterBuffer jb;
+        jb.setFormat(0, 1000000000, 99);
+        QVERIFY(jb.sampleRate() >= 8000);
+        QVERIFY(jb.channels() <= 8);
+        QVERIFY(jb.bytesPerFrame() > 0 && jb.bytesPerFrame() <= 32);
+
+        jb.setFormat(48000, 2, 2);
+        std::vector<uint8_t> pcm(19200, 0x42); // 100 ms
+        QCOMPARE(jb.push(pcm.data(), pcm.size(), 100000), size_t(19200));
+
+        // Extreme future timestamp (INT64_MAX) must pad silence safely without overflow/SIGFPE.
+        jb.flushFromProducer();
+        QCOMPARE(jb.push(pcm.data(), pcm.size(), std::numeric_limits<int64_t>::max()), size_t(19200));
+        std::vector<uint8_t> out(1920, 0xAA);
+        QCOMPARE(jb.pull(out.data(), out.size(), 0, 0), size_t(1920));
+        for (uint8_t b : out) {
+            QCOMPARE(b, uint8_t(0));
+        }
+
+        // Far behind (>50 ms) triggers hard resync skip forward cleanly.
+        jb.flushFromProducer();
+        QCOMPARE(jb.push(pcm.data(), pcm.size(), 0), size_t(19200));
+        QCOMPARE(jb.pull(out.data(), out.size(), 0, 0), size_t(1920)); // starts playing
+        QCOMPARE(jb.pull(out.data(), out.size(), 80000, 0), size_t(1920)); // 80ms late -> hard resync
+        QVERIFY(jb.stats().hardResyncs >= 1);
     }
 };
 

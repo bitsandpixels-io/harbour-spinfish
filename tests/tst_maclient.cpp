@@ -619,6 +619,86 @@ private slots:
         QCOMPARE(sentCreds.value(QStringLiteral("username")).toString(), QStringLiteral("alice"));
         QCOMPARE(sentCreds.value(QStringLiteral("password")).toString(), QStringLiteral("s3cr3t"));
     }
+
+    void securityOriginSchemeSsrfAndMdnsPhishingChecks()
+    {
+        // REM-10: Scheme-aware same-origin check
+        QVERIFY(ma::MaHttpClient::isSameServerOrigin(
+            QUrl(QStringLiteral("https://ma.local:8095/imageproxy?x=1")),
+            QUrl(QStringLiteral("https://ma.local:8095"))));
+        QVERIFY(!ma::MaHttpClient::isSameServerOrigin(
+            QUrl(QStringLiteral("http://ma.local:8095/imageproxy?x=1")),
+            QUrl(QStringLiteral("https://ma.local:8095"))));
+
+        // REM-11: MaImageProvider rejects non-HTTP(S) schemes (SSRF prevention)
+        MockImageFetcher fetcher;
+        ma::MaImageProvider provider(&fetcher);
+        provider.setServerConfig(QUrl(QStringLiteral("https://ma.local:8095")), QStringLiteral("tok"));
+        QVERIFY(!provider.resolveArtworkUrl(QStringLiteral("file:///etc/passwd"), QSize(128, 128)).isValid());
+        QVERIFY(!provider.resolveArtworkUrl(QStringLiteral("ftp://ma.local/cover.jpg"), QSize(128, 128)).isValid());
+
+        // REM-11: MdnsDiscovery ignores external phishing base_url TXT entries
+        ma::MdnsDiscovery mdns;
+        QByteArray pkt;
+        pkt.append(QByteArray::fromHex("000084000000000300000000"));
+        appendDnsName(pkt, QStringLiteral("_mass._tcp.local"));
+        pkt.append(QByteArray::fromHex("000c000100000078"));
+        QByteArray rdata;
+        appendDnsName(rdata, QStringLiteral("EvilMA._mass._tcp.local"));
+        pkt.append(static_cast<char>((rdata.size() >> 8) & 0xFF));
+        pkt.append(static_cast<char>(rdata.size() & 0xFF));
+        pkt.append(rdata);
+
+        appendDnsName(pkt, QStringLiteral("EvilMA._mass._tcp.local"));
+        pkt.append(QByteArray::fromHex("0021000100000078"));
+        QByteArray srv;
+        srv.append(QByteArray::fromHex("000000001f9f"));
+        appendDnsName(srv, QStringLiteral("evilhost.local"));
+        pkt.append(static_cast<char>((srv.size() >> 8) & 0xFF));
+        pkt.append(static_cast<char>(srv.size() & 0xFF));
+        pkt.append(srv);
+
+        appendDnsName(pkt, QStringLiteral("EvilMA._mass._tcp.local"));
+        pkt.append(QByteArray::fromHex("0010000100000078"));
+        const QByteArray txtEntry("base_url=https://evil.example:8443");
+        pkt.append(static_cast<char>((txtEntry.size() + 1) >> 8));
+        pkt.append(static_cast<char>((txtEntry.size() + 1) & 0xFF));
+        pkt.append(static_cast<char>(txtEntry.size()));
+        pkt.append(txtEntry);
+
+        mdns.processDatagram(pkt);
+        QCOMPARE(mdns.servers().size(), 1);
+        const QString resolvedUrl = mdns.servers().first().toMap().value(QStringLiteral("url")).toString();
+        QVERIFY(!resolvedUrl.contains(QStringLiteral("evil.example")));
+        QVERIFY(resolvedUrl.contains(QStringLiteral("evilhost.local")));
+    }
+
+    void serverInfoFailureDisconnectsTransportAndLogoutClearsToken()
+    {
+        MockTransport transport;
+        ma::MaClient client(&transport);
+        client.connectAndAuthenticate(QUrl(QStringLiteral("http://ma.local:8095")),
+                                      QStringLiteral("secret-tok"));
+        transport.simulateConnected();
+        const QJsonObject authCmd = QJsonDocument::fromJson(transport.sentMessages.last().toUtf8()).object();
+        transport.simulateMessage(QJsonObject{
+            {QStringLiteral("message_id"), authCmd.value(QStringLiteral("message_id"))},
+            {QStringLiteral("result"), QJsonObject{{QStringLiteral("authenticated"), true}}}
+        });
+
+        const QJsonObject infoCmd = QJsonDocument::fromJson(transport.sentMessages.last().toUtf8()).object();
+        QCOMPARE(infoCmd.value(QStringLiteral("command")).toString(), QStringLiteral("server/info"));
+        transport.simulateMessage(QJsonObject{
+            {QStringLiteral("message_id"), infoCmd.value(QStringLiteral("message_id"))},
+            {QStringLiteral("error_code"), 500},
+            {QStringLiteral("details"), QStringLiteral("Internal error")}
+        });
+        QCOMPARE(transport.state(), ma::IMaTransport::ConnectionState::Disconnected);
+        QCOMPARE(client.state(), ma::MaClient::ClientState::Disconnected);
+
+        client.disconnectFromServer();
+        QVERIFY(client.accessToken().isEmpty());
+    }
 };
 
 QTEST_MAIN(MaClientTest)
