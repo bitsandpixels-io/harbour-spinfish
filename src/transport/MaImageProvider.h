@@ -6,7 +6,9 @@
 #include <QString>
 #include <QUrl>
 
+#include <atomic>
 #include <functional>
+#include <memory>
 
 namespace ma {
 
@@ -25,6 +27,7 @@ public:
     explicit MaImageProvider(IMaImageFetcher *fetcher);
     ~MaImageProvider() override;
 
+    void invalidate();
     void setServerConfig(const QUrl &serverBaseUrl, const QString &accessToken);
 
     QQuickImageResponse *requestImageResponse(const QString &id,
@@ -46,6 +49,7 @@ private:
     void evictIfNeededLocked();
 
     IMaImageFetcher *m_fetcher = nullptr;
+    std::shared_ptr<std::atomic<bool>> m_alive;
     mutable QMutex m_mutex;
     QUrl m_serverBaseUrl;
     QString m_accessToken;

@@ -33,7 +33,7 @@ void MaHttpClient::login(const QUrl &baseUrl,
                          LoginCallback callback)
 {
     if (!baseUrl.isValid()) {
-        callback(QString(), QStringLiteral("Invalid server URL"));
+        callback(QString(), tr("Invalid server URL"));
         return;
     }
 
@@ -47,7 +47,7 @@ void MaHttpClient::login(const QUrl &baseUrl,
     QNetworkRequest req(loginUrl);
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     req.setRawHeader("User-Agent", kUserAgent);
-    req.setAttribute(QNetworkRequest::FollowRedirectsAttribute, true);
+    req.setAttribute(QNetworkRequest::FollowRedirectsAttribute, false);
 
     QJsonObject credentials;
     credentials.insert(QStringLiteral("username"), username);
@@ -82,7 +82,7 @@ void MaHttpClient::login(const QUrl &baseUrl,
         reply->deleteLater();
 
         if (*sslRejected) {
-            callback(QString(), QStringLiteral("TLS certificate is not trusted"));
+            callback(QString(), tr("TLS certificate is not trusted"));
             return;
         }
         if (netErr != QNetworkReply::NoError && responseData.isEmpty()) {
@@ -120,14 +120,14 @@ void MaHttpClient::login(const QUrl &baseUrl,
         }
 
         if (statusCode == 401 || statusCode == 403) {
-            callback(QString(), QStringLiteral("Invalid username or password"));
+            callback(QString(), tr("Invalid username or password"));
             return;
         }
         if (netErr != QNetworkReply::NoError) {
             callback(QString(), errStr);
             return;
         }
-        callback(QString(), QStringLiteral("Login response did not contain an access token"));
+        callback(QString(), tr("Login response did not contain an access token"));
     });
 }
 
@@ -171,13 +171,13 @@ void MaHttpClient::startImageFetch(quint64 requestId,
     }
 
     if (!url.isValid()) {
-        callback(QByteArray(), QStringLiteral("Invalid artwork URL"));
+        callback(QByteArray(), tr("Invalid artwork URL"));
         return;
     }
 
     QNetworkRequest req(url);
     req.setRawHeader("User-Agent", kUserAgent);
-    req.setAttribute(QNetworkRequest::FollowRedirectsAttribute, true);
+    req.setAttribute(QNetworkRequest::FollowRedirectsAttribute, false);
 
     if (!authToken.isEmpty() && isSameServerOrigin(url, serverBaseUrl)) {
         req.setRawHeader("Authorization", QByteArray("Bearer ") + authToken.toUtf8());
@@ -185,6 +185,8 @@ void MaHttpClient::startImageFetch(quint64 requestId,
 
     QNetworkReply *reply = m_nam->get(req);
     QPointer<MaHttpClient> guard(this);
+    auto buffer = std::make_shared<QByteArray>();
+    auto sizeExceeded = std::make_shared<bool>(false);
 
     connect(reply, &QNetworkReply::sslErrors, this,
             [guard, reply](const QList<QSslError> &errors) {
@@ -196,21 +198,57 @@ void MaHttpClient::startImageFetch(quint64 requestId,
         }
     });
 
-    connect(reply, &QNetworkReply::finished, this, [reply, callback]() {
-        const QByteArray bytes = reply->readAll();
+    connect(reply, &QNetworkReply::metaDataChanged, this, [reply, sizeExceeded]() {
+        const QVariant lenVar = reply->header(QNetworkRequest::ContentLengthHeader);
+        if (lenVar.isValid() && lenVar.toLongLong() > kMaxArtworkBytes) {
+            *sizeExceeded = true;
+            reply->abort();
+        }
+    });
+
+    connect(reply, &QNetworkReply::readyRead, this, [reply, buffer, sizeExceeded]() {
+        if (*sizeExceeded) {
+            return;
+        }
+        const qint64 avail = reply->bytesAvailable();
+        if (avail <= 0) {
+            return;
+        }
+        if (static_cast<qint64>(buffer->size()) + avail > kMaxArtworkBytes) {
+            *sizeExceeded = true;
+            buffer->clear();
+            reply->abort();
+            return;
+        }
+        buffer->append(reply->readAll());
+    });
+
+    connect(reply, &QNetworkReply::finished, this, [reply, callback, buffer, sizeExceeded]() {
+        if (!*sizeExceeded && reply->bytesAvailable() > 0) {
+            if (static_cast<qint64>(buffer->size()) + reply->bytesAvailable() > kMaxArtworkBytes) {
+                *sizeExceeded = true;
+                buffer->clear();
+            } else {
+                buffer->append(reply->readAll());
+            }
+        }
         const QNetworkReply::NetworkError netErr = reply->error();
         const QString errStr = reply->errorString();
         reply->deleteLater();
 
+        if (*sizeExceeded) {
+            callback(QByteArray(), tr("Artwork exceeds maximum allowed size"));
+            return;
+        }
         if (netErr != QNetworkReply::NoError) {
             callback(QByteArray(), errStr);
             return;
         }
-        if (bytes.isEmpty()) {
-            callback(QByteArray(), QStringLiteral("Empty image response"));
+        if (buffer->isEmpty()) {
+            callback(QByteArray(), tr("Empty image response"));
             return;
         }
-        callback(bytes, QString());
+        callback(*buffer, QString());
     });
 }
 
@@ -239,9 +277,12 @@ bool MaHttpClient::handleSslErrors(QNetworkReply *reply,
     return false;
 }
 
-bool MaHttpClient::isSameServerOrigin(const QUrl &candidate, const QUrl &serverBaseUrl) const
+bool MaHttpClient::isSameServerOrigin(const QUrl &candidate, const QUrl &serverBaseUrl)
 {
-    if (!serverBaseUrl.isValid()) {
+    if (!candidate.isValid() || !serverBaseUrl.isValid()) {
+        return false;
+    }
+    if (candidate.scheme().compare(serverBaseUrl.scheme(), Qt::CaseInsensitive) != 0) {
         return false;
     }
     if (candidate.host().compare(serverBaseUrl.host(), Qt::CaseInsensitive) != 0) {

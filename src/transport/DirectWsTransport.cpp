@@ -3,7 +3,6 @@
 #include "app/SettingsStore.h"
 #include "transport/TlsUtils.h"
 
-#include <QNetworkConfigurationManager>
 #include <QWebSocket>
 
 namespace ma {
@@ -17,7 +16,6 @@ DirectWsTransport::DirectWsTransport(SettingsStore *settings, QObject *parent)
     : IMaTransport(parent)
     , m_settings(settings)
     , m_socket(new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this))
-    , m_netConfig(new QNetworkConfigurationManager(this))
 {
     m_reconnectTimer.setSingleShot(true);
     connect(&m_reconnectTimer, &QTimer::timeout, this, &DirectWsTransport::onReconnectTimer);
@@ -33,9 +31,6 @@ DirectWsTransport::DirectWsTransport(SettingsStore *settings, QObject *parent)
             this, &DirectWsTransport::onSocketError);
     connect(m_socket.get(), &QWebSocket::sslErrors,
             this, &DirectWsTransport::onSslErrors);
-
-    connect(m_netConfig.get(), &QNetworkConfigurationManager::onlineStateChanged,
-            this, &DirectWsTransport::onOnlineStateChanged);
 }
 
 DirectWsTransport::~DirectWsTransport()
@@ -61,7 +56,7 @@ void DirectWsTransport::connectToServer(const QUrl &wsUrl)
     resetBackoff();
 
     if (!m_shouldBeConnected) {
-        emit transportError(QStringLiteral("Invalid WebSocket URL"));
+        emit transportError(tr("Invalid WebSocket URL"));
         setState(ConnectionState::Disconnected);
         return;
     }
@@ -137,6 +132,13 @@ void DirectWsTransport::onDisconnected()
 
 void DirectWsTransport::onTextMessageReceived(const QString &message)
 {
+    if (message.size() > kMaxWsMessageChars) {
+        emit transportError(tr("Incoming WebSocket message exceeded size limit"));
+        if (m_socket) {
+            m_socket->abort();
+        }
+        return;
+    }
     emit textMessageReceived(message);
 }
 
@@ -146,7 +148,7 @@ void DirectWsTransport::onSocketError(QAbstractSocket::SocketError error)
     if (m_tlsRejected) {
         return;
     }
-    const QString msg = m_socket ? m_socket->errorString() : QStringLiteral("WebSocket error");
+    const QString msg = m_socket ? m_socket->errorString() : tr("WebSocket error");
     emit transportError(msg);
     if (m_socket && m_socket->state() == QAbstractSocket::UnconnectedState) {
         setState(ConnectionState::Disconnected);

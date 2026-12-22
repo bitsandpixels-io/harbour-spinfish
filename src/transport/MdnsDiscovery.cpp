@@ -58,6 +58,36 @@ QByteArray encodeDnsName(const QString &name)
     out.append('\0');
     return out;
 }
+
+bool isPrivateOrLocalHost(const QString &host)
+{
+    const QString lower = host.trimmed().toLower();
+    if (lower.isEmpty()) {
+        return false;
+    }
+    if (lower == QLatin1String("localhost") || lower.endsWith(QLatin1String(".local"))) {
+        return true;
+    }
+    const QHostAddress addr(lower);
+    if (addr.isNull()) {
+        return false;
+    }
+    if (addr.isLoopback()) {
+        return true;
+    }
+    if (addr.protocol() == QAbstractSocket::IPv4Protocol) {
+        const quint32 ip = addr.toIPv4Address();
+        if ((ip & 0xFF000000U) == 0x0A000000U) return true; // 10.0.0.0/8
+        if ((ip & 0xFFF00000U) == 0xAC100000U) return true; // 172.16.0.0/12
+        if ((ip & 0xFFFF0000U) == 0xC0A80000U) return true; // 192.168.0.0/16
+        if ((ip & 0xFFFF0000U) == 0xA9FE0000U) return true; // 169.254.0.0/16
+    } else if (addr.protocol() == QAbstractSocket::IPv6Protocol) {
+        const Q_IPV6ADDR b = addr.toIPv6Address();
+        if ((b[0] & 0xFE) == 0xFC) return true; // fc00::/7
+        if (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) return true; // fe80::/10
+    }
+    return false;
+}
 } // namespace
 
 MdnsDiscovery::MdnsDiscovery(QObject *parent)
@@ -167,6 +197,15 @@ void MdnsDiscovery::sendQueries(bool unicastResponse)
     const QByteArray massQuery = buildPtrQuery(QString::fromLatin1(kMassService), unicastResponse);
     const QByteArray sendspinQuery = buildPtrQuery(QString::fromLatin1(kSendspinService), unicastResponse);
 
+    sendDatagramToAllInterfaces(massQuery);
+    sendDatagramToAllInterfaces(sendspinQuery);
+}
+
+void MdnsDiscovery::sendDatagramToAllInterfaces(const QByteArray &pkt)
+{
+    if (!m_socket || pkt.isEmpty()) {
+        return;
+    }
     bool sentOnInterface = false;
     const QList<QNetworkInterface> ifaces = QNetworkInterface::allInterfaces();
     for (const QNetworkInterface &iface : ifaces) {
@@ -189,14 +228,12 @@ void MdnsDiscovery::sendQueries(bool unicastResponse)
             continue;
         }
         m_socket->setMulticastInterface(iface);
-        m_socket->writeDatagram(massQuery, kMdnsMulticastAddr, kMdnsPort);
-        m_socket->writeDatagram(sendspinQuery, kMdnsMulticastAddr, kMdnsPort);
+        m_socket->writeDatagram(pkt, kMdnsMulticastAddr, kMdnsPort);
         sentOnInterface = true;
     }
 
     if (!sentOnInterface) {
-        m_socket->writeDatagram(massQuery, kMdnsMulticastAddr, kMdnsPort);
-        m_socket->writeDatagram(sendspinQuery, kMdnsMulticastAddr, kMdnsPort);
+        m_socket->writeDatagram(pkt, kMdnsMulticastAddr, kMdnsPort);
     }
 }
 
@@ -228,12 +265,69 @@ void MdnsDiscovery::processDatagram(const QByteArray &packet)
     parsePacket(packet);
 }
 
+bool MdnsDiscovery::isSenderOnLocalSubnet(const QHostAddress &sender)
+{
+    if (sender.isNull()) {
+        return false;
+    }
+    if (sender.isLoopback()) {
+        return true;
+    }
+    const QList<QNetworkInterface> ifaces = QNetworkInterface::allInterfaces();
+    for (const QNetworkInterface &iface : ifaces) {
+        const QNetworkInterface::InterfaceFlags flags = iface.flags();
+        if (!flags.testFlag(QNetworkInterface::IsUp)
+            || !flags.testFlag(QNetworkInterface::IsRunning)) {
+            continue;
+        }
+        const QList<QNetworkAddressEntry> entries = iface.addressEntries();
+        for (const QNetworkAddressEntry &entry : entries) {
+            if (entry.ip().protocol() != sender.protocol()) {
+                continue;
+            }
+            const int prefix = entry.prefixLength();
+            if (prefix > 0 && sender.isInSubnet(entry.ip(), prefix)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool MdnsDiscovery::isValidLanBaseUrl(const QString &rawUrl, const ServiceRecord &rec)
+{
+    const QUrl url(rawUrl.trimmed());
+    if (!url.isValid() || !url.userInfo().isEmpty() || url.host().isEmpty()) {
+        return false;
+    }
+    const QString scheme = url.scheme().toLower();
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) {
+        return false;
+    }
+    const QString urlHost = url.host().toLower();
+    if (!rec.ipv4.isEmpty() && urlHost == rec.ipv4.toLower()) {
+        return true;
+    }
+    if (!rec.targetHost.isEmpty() && urlHost == rec.targetHost.toLower()) {
+        return true;
+    }
+    return isPrivateOrLocalHost(urlHost);
+}
+
 void MdnsDiscovery::onReadyRead()
 {
     while (m_socket && m_socket->hasPendingDatagrams()) {
         QByteArray datagram;
         datagram.resize(static_cast<int>(m_socket->pendingDatagramSize()));
-        m_socket->readDatagram(datagram.data(), datagram.size());
+        QHostAddress senderAddr;
+        quint16 senderPort = 0;
+        const qint64 readLen = m_socket->readDatagram(datagram.data(), datagram.size(),
+                                                      &senderAddr, &senderPort);
+        Q_UNUSED(senderPort)
+        if (readLen <= 0 || !isSenderOnLocalSubnet(senderAddr)) {
+            continue;
+        }
+        datagram.truncate(static_cast<int>(readLen));
         parsePacket(datagram);
     }
 }
@@ -331,6 +425,11 @@ void MdnsDiscovery::parsePacket(const QByteArray &packet)
                 QString instance;
                 if (readDnsName(packet, ptrOff, instance) && !instance.isEmpty()) {
                     const QString key = instance.toLower();
+                    if (!m_servicesByInstance.contains(key)
+                        && m_servicesByInstance.size() >= kMaxCachedRecords) {
+                        offset = rdataEnd;
+                        continue;
+                    }
                     ServiceRecord &rec = m_servicesByInstance[key];
                     rec.instanceName = instance;
                     rec.serviceType = rrLower;
@@ -347,6 +446,11 @@ void MdnsDiscovery::parsePacket(const QByteArray &packet)
             QString target;
             if (readDnsName(packet, srvOff, target)) {
                 const QString key = rrLower;
+                if (!m_servicesByInstance.contains(key)
+                    && m_servicesByInstance.size() >= kMaxCachedRecords) {
+                    offset = rdataEnd;
+                    continue;
+                }
                 ServiceRecord &rec = m_servicesByInstance[key];
                 if (rec.instanceName.isEmpty()) {
                     rec.instanceName = rrName;
@@ -364,11 +468,16 @@ void MdnsDiscovery::parsePacket(const QByteArray &packet)
                     rec.ipv4 = m_hostToIpv4.value(target.toLower());
                 } else if (m_socket && m_scanning) {
                     const QByteArray aQuery = buildHostQuery(target, kDnsTypeA, m_unicastFallback);
-                    m_socket->writeDatagram(aQuery, kMdnsMulticastAddr, kMdnsPort);
+                    sendDatagramToAllInterfaces(aQuery);
                 }
                 changed = true;
             }
         } else if (rtype == kDnsTypeTxt) {
+            if (!m_servicesByInstance.contains(rrLower)
+                && m_servicesByInstance.size() >= kMaxCachedRecords) {
+                offset = rdataEnd;
+                continue;
+            }
             ServiceRecord &rec = m_servicesByInstance[rrLower];
             if (rec.instanceName.isEmpty()) {
                 rec.instanceName = rrName;
@@ -404,7 +513,9 @@ void MdnsDiscovery::parsePacket(const QByteArray &packet)
         } else if (rtype == kDnsTypeA && rdLength == 4) {
             const quint32 ipv4 = readU32(packet, offset);
             const QString ipStr = QHostAddress(ipv4).toString();
-            m_hostToIpv4.insert(rrLower, ipStr);
+            if (m_hostToIpv4.contains(rrLower) || m_hostToIpv4.size() < kMaxCachedRecords) {
+                m_hostToIpv4.insert(rrLower, ipStr);
+            }
             for (auto it = m_servicesByInstance.begin(); it != m_servicesByInstance.end(); ++it) {
                 if (it->targetHost.toLower() == rrLower) {
                     it->ipv4 = ipStr;
@@ -447,6 +558,9 @@ void MdnsDiscovery::rebuildServerList()
         }
         const QString hostOrIp = !rec.ipv4.isEmpty() ? rec.ipv4 : rec.targetHost;
         QString url = rec.baseUrl.trimmed();
+        if (!url.isEmpty() && !isValidLanBaseUrl(url, rec)) {
+            url.clear();
+        }
         if (url.isEmpty() && !hostOrIp.isEmpty() && rec.port > 0) {
             // _mass._tcp defaults to HTTP port (typically 8095).
             const quint16 maPort = isMass ? rec.port : quint16(8095);
@@ -548,11 +662,15 @@ void MdnsDiscovery::rebuildServerList()
     std::sort(list.begin(), list.end(), [](const QVariant &va, const QVariant &vb) {
         const QVariantMap a = va.toMap();
         const QVariantMap b = vb.toMap();
-        const int nameCmp = QString::compare(a.value(QStringLiteral("name")).toString(),
-                                             b.value(QStringLiteral("name")).toString(),
-                                             Qt::CaseInsensitive);
-        if (nameCmp != 0) {
-            return nameCmp < 0;
+        const QString nameA = a.value(QStringLiteral("name")).toString();
+        const QString nameB = b.value(QStringLiteral("name")).toString();
+        const int foldedCmp = QString::localeAwareCompare(nameA.toCaseFolded(), nameB.toCaseFolded());
+        if (foldedCmp != 0) {
+            return foldedCmp < 0;
+        }
+        const int exactCmp = QString::localeAwareCompare(nameA, nameB);
+        if (exactCmp != 0) {
+            return exactCmp < 0;
         }
         return a.value(QStringLiteral("url")).toString() < b.value(QStringLiteral("url")).toString();
     });

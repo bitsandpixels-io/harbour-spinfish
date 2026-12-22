@@ -31,6 +31,8 @@ class MaHttpClient : public QObject, public IMaImageFetcher
     Q_OBJECT
 
 public:
+    static constexpr qint64 kMaxArtworkBytes = 16LL * 1024LL * 1024LL;
+
     using LoginCallback = std::function<void(const QString &accessToken, const QString &error)>;
 
     explicit MaHttpClient(SettingsStore *settings, QObject *parent = nullptr);
@@ -46,6 +48,8 @@ public:
                     const QUrl &serverBaseUrl,
                     ImageCallback callback) override;
 
+    static bool isSameServerOrigin(const QUrl &candidate, const QUrl &serverBaseUrl);
+
 signals:
     void tlsCertificateUntrusted(const QString &hostPort,
                                  const QString &sha256Fingerprint,
@@ -60,7 +64,6 @@ private slots:
 
 private:
     bool handleSslErrors(QNetworkReply *reply, const QList<QSslError> &errors, bool emitPrompt);
-    bool isSameServerOrigin(const QUrl &candidate, const QUrl &serverBaseUrl) const;
 
     SettingsStore *m_settings = nullptr;
     std::unique_ptr<QNetworkAccessManager> m_nam;

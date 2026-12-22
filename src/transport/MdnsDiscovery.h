@@ -27,6 +27,8 @@ class MdnsDiscovery : public QObject
     Q_PROPERTY(QVariantList servers READ servers NOTIFY serversChanged)
 
 public:
+    static constexpr int kMaxCachedRecords = 128;
+
     explicit MdnsDiscovery(QObject *parent = nullptr);
     ~MdnsDiscovery() override;
 
@@ -62,10 +64,13 @@ private:
     };
 
     void sendQueries(bool unicastResponse);
+    void sendDatagramToAllInterfaces(const QByteArray &pkt);
     QByteArray buildPtrQuery(const QString &serviceName, bool unicastResponse) const;
     QByteArray buildHostQuery(const QString &hostName, quint16 qtype, bool unicastResponse) const;
     void parsePacket(const QByteArray &packet);
     static bool readDnsName(const QByteArray &packet, int &offset, QString &outName);
+    static bool isSenderOnLocalSubnet(const QHostAddress &sender);
+    static bool isValidLanBaseUrl(const QString &rawUrl, const ServiceRecord &rec);
     void rebuildServerList();
 
     std::unique_ptr<QUdpSocket> m_socket;

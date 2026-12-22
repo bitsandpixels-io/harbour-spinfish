@@ -9,7 +9,6 @@
 
 #include <memory>
 
-class QNetworkConfigurationManager;
 class QWebSocket;
 
 namespace ma {
@@ -28,6 +27,8 @@ class DirectWsTransport : public IMaTransport
     Q_OBJECT
 
 public:
+    static constexpr int kMaxWsMessageChars = 8 * 1024 * 1024;
+
     explicit DirectWsTransport(SettingsStore *settings, QObject *parent = nullptr);
     ~DirectWsTransport() override;
 
@@ -37,6 +38,9 @@ public:
     void haltReconnect() override;
     void sendTextMessage(const QString &message) override;
 
+public slots:
+    void onOnlineStateChanged(bool isOnline);
+
 private slots:
     void onConnected();
     void onDisconnected();
@@ -44,7 +48,6 @@ private slots:
     void onSocketError(QAbstractSocket::SocketError error);
     void onSslErrors(const QList<QSslError> &errors);
     void onReconnectTimer();
-    void onOnlineStateChanged(bool isOnline);
 
 private:
     void setState(ConnectionState state);
@@ -54,7 +57,6 @@ private:
 
     SettingsStore *m_settings = nullptr;
     std::unique_ptr<QWebSocket> m_socket;
-    std::unique_ptr<QNetworkConfigurationManager> m_netConfig;
     QTimer m_reconnectTimer;
     QUrl m_wsUrl;
     ConnectionState m_state = ConnectionState::Disconnected;

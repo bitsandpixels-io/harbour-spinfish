@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QCryptographicHash>
+#include <QCoreApplication>
 #include <QSslCertificate>
 #include <QSslError>
 #include <QString>
@@ -52,14 +53,18 @@ inline QSslCertificate extractPeerCertificate(const QList<QSslError> &errors,
 inline QString formatCertSubject(const QSslCertificate &cert)
 {
     if (cert.isNull()) {
-        return QStringLiteral("Unknown Certificate");
+        return QCoreApplication::translate("ma::TlsUtils", "Unknown Certificate");
     }
     const QString cn = cert.subjectInfo(QSslCertificate::CommonName).join(QStringLiteral(", "));
     const QString org = cert.subjectInfo(QSslCertificate::Organization).join(QStringLiteral(", "));
     if (!cn.isEmpty() && !org.isEmpty()) {
         return QStringLiteral("%1 (%2)").arg(cn, org);
     }
-    return !cn.isEmpty() ? cn : (!org.isEmpty() ? org : QStringLiteral("Self-signed / Unknown CN"));
+    return !cn.isEmpty()
+               ? cn
+               : (!org.isEmpty()
+                      ? org
+                      : QCoreApplication::translate("ma::TlsUtils", "Self-signed / Unknown CN"));
 }
 
 inline QString summarizeSslErrors(const QList<QSslError> &errors)
