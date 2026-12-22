@@ -9,6 +9,7 @@ Page {
         id: listView
         anchors.fill: parent
         anchors.bottomMargin: appWindow.miniPlayerHeight
+        clip: true
         model: appController.playerModel
 
         PullDownMenu {

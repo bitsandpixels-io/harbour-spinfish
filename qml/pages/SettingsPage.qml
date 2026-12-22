@@ -66,6 +66,7 @@ Page {
     SilicaFlickable {
         anchors.fill: parent
         anchors.bottomMargin: appWindow.miniPlayerHeight
+        clip: true
         contentHeight: column.height + Theme.paddingLarge
 
         Column {

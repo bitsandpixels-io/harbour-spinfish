@@ -7,15 +7,31 @@ DockedPanel {
     dock: Dock.Bottom
     width: parent.width
     height: Theme.itemSizeLarge
+    background: null
     open: appController.connected
           && appController.playerModel.hasActiveMedia
           && !(pageStack.currentPage
                && (pageStack.currentPage.suppressMiniPlayer === true
                    || pageStack.currentPage.isDialog === true))
 
+    function _raiseAbovePageStack() {
+        // DockedPanel reparents itself into ApplicationWindow._rotatingItem, which
+        // shares z: 1 before clippingItem (PageStack). Raise _rotatingItem above
+        // clippingItem so the mini player always draws and handles input on top.
+        if (typeof __silica_applicationwindow_instance !== "undefined"
+                && __silica_applicationwindow_instance
+                && parent === __silica_applicationwindow_instance._rotatingItem
+                && parent.z < 2) {
+            parent.z = 2
+        }
+    }
+
+    onParentChanged: _raiseAbovePageStack()
+    Component.onCompleted: _raiseAbovePageStack()
+
     Rectangle {
         anchors.fill: parent
-        color: Theme.rgba(Theme.highlightDimmerColor, 0.94)
+        color: Theme.rgba(Theme.highlightDimmerColor, 1.0)
 
         Rectangle {
             anchors.top: parent.top

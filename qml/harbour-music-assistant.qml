@@ -57,8 +57,9 @@ ApplicationWindow {
         anchors {
             left: parent.left
             right: parent.right
-            bottom: miniPlayerBar.open ? miniPlayerBar.top : parent.bottom
+            bottom: parent.bottom
             margins: Theme.paddingMedium
+            bottomMargin: Theme.paddingMedium + appWindow.miniPlayerHeight
         }
         z: 100
         height: notifLabel.height + Theme.paddingMedium * 2
