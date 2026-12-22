@@ -10,11 +10,15 @@ Page {
         id: groupEditorDialog
         Dialog {
             id: dlg
+            readonly property bool suppressMiniPlayer: true
+            readonly property bool isDialog: true
             property string targetPlayerId: ""
             property string targetPlayerName: ""
             property var candidates: []
             property var addList: []
             property var removeList: []
+
+            allowedOrientations: Orientation.All
 
             onOpened: {
                 candidates = appController.playerModel.availableGroupCandidates(targetPlayerId)
@@ -37,8 +41,13 @@ Page {
                     width: dlg.width
 
                     DialogHeader {
-                        title: qsTr("Group: %1").arg(dlg.targetPlayerName)
+                        title: qsTr("Edit Group Members")
                         acceptText: qsTr("Apply")
+                    }
+
+                    SectionHeader {
+                        visible: dlg.targetPlayerName.length > 0
+                        text: dlg.targetPlayerName
                     }
 
                     Repeater {
@@ -67,12 +76,14 @@ Page {
                             }
                         }
                     }
-
-                    ViewPlaceholder {
-                        enabled: dlg.candidates.length === 0
-                        text: qsTr("No compatible group members")
-                    }
                 }
+
+                ViewPlaceholder {
+                    enabled: dlg.candidates.length === 0
+                    text: qsTr("No compatible group members")
+                }
+
+                VerticalScrollDecorator { }
             }
         }
     }
@@ -132,15 +143,31 @@ Page {
                     spacing: Theme.paddingMedium
 
                     Column {
-                        width: parent.width - powerBtn.width - Theme.paddingMedium
+                        width: parent.width - playPauseBtn.width - Theme.paddingMedium
                         anchors.verticalCenter: parent.verticalCenter
 
-                        Label {
+                        Row {
                             width: parent.width
-                            text: model.name + (model.isActiveSelection ? "  ✓" : "")
-                            color: model.isActiveSelection ? Theme.highlightColor : Theme.primaryColor
-                            opacity: model.available ? 1.0 : 0.45
-                            truncationMode: TruncationMode.Fade
+                            spacing: Theme.paddingSmall
+
+                            Label {
+                                width: Math.min(implicitWidth,
+                                                parent.width - (model.isActiveSelection ? (activeIcon.width + Theme.paddingSmall) : 0))
+                                text: model.name
+                                color: model.isActiveSelection ? Theme.highlightColor : Theme.primaryColor
+                                opacity: model.available ? 1.0 : 0.45
+                                truncationMode: TruncationMode.Fade
+                            }
+
+                            Icon {
+                                id: activeIcon
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: model.isActiveSelection
+                                source: "image://theme/icon-s-installed"
+                                highlighted: true
+                                width: Theme.iconSizeSmall
+                                height: Theme.iconSizeSmall
+                            }
                         }
 
                         Label {
@@ -153,9 +180,11 @@ Page {
                                     return qsTr("Synced to %1").arg(model.syncedTo)
                                 }
                                 if (model.currentTitle.length > 0) {
-                                    return model.currentArtist.length > 0
-                                           ? model.currentTitle + " — " + model.currentArtist
-                                           : model.currentTitle
+                                    if (model.currentArtist.length > 0) {
+                                        //: %1 is track title, %2 is artist name
+                                        return qsTr("%1 — %2").arg(model.currentTitle).arg(model.currentArtist)
+                                    }
+                                    return model.currentTitle
                                 }
                                 return model.playbackState === "playing"
                                        ? qsTr("Playing")
@@ -168,10 +197,10 @@ Page {
                     }
 
                     IconButton {
-                        id: powerBtn
+                        id: playPauseBtn
                         anchors.verticalCenter: parent.verticalCenter
-                        icon.source: model.isGroup
-                                     ? "image://theme/icon-m-speaker"
+                        icon.source: model.playbackState === "playing"
+                                     ? "image://theme/icon-m-pause"
                                      : "image://theme/icon-m-play"
                         highlighted: model.playbackState === "playing"
                         onClicked: appController.playerModel.playPause(model.playerId)

@@ -3,9 +3,65 @@ import Sailfish.Silica 1.0
 
 Page {
     id: page
+
+    readonly property real cacheMb: Math.round((appController.artworkCacheBytes / (1024.0 * 1024.0)) * 10) / 10
+
     allowedOrientations: Orientation.All
 
-    property real cacheMb: Math.round((appController.artworkCacheBytes() / (1024.0 * 1024.0)) * 10) / 10
+    Component.onCompleted: appController.refreshArtworkCacheBytes()
+    onStatusChanged: {
+        if (status === PageStatus.Active) {
+            appController.refreshArtworkCacheBytes()
+        }
+    }
+
+    Component {
+        id: pairingDialogComponent
+        Dialog {
+            id: pairingDlg
+            readonly property bool suppressMiniPlayer: true
+            readonly property bool isDialog: true
+            allowedOrientations: Orientation.All
+            canAccept: remotePubField.text.trim().length > 0
+
+            onAccepted: {
+                appController.sendspinPlayer.importDirectPeerPairing(
+                    remotePubField.text, pskField.text)
+            }
+
+            SilicaFlickable {
+                anchors.fill: parent
+                contentHeight: pairCol.height + Theme.paddingLarge
+
+                Column {
+                    id: pairCol
+                    width: pairingDlg.width
+                    spacing: Theme.paddingMedium
+
+                    DialogHeader {
+                        title: qsTr("Pair Direct Server")
+                        acceptText: qsTr("Save")
+                        cancelText: qsTr("Cancel")
+                    }
+
+                    TextField {
+                        id: remotePubField
+                        width: parent.width
+                        label: qsTr("Server Public Key (Base64)")
+                        placeholderText: qsTr("32-byte X25519 key in Base64")
+                        inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                    }
+
+                    PasswordField {
+                        id: pskField
+                        width: parent.width
+                        label: qsTr("Pre-Shared Key (Base64, optional)")
+                        placeholderText: qsTr("32-byte PSK in Base64")
+                    }
+                }
+            }
+        }
+    }
 
     SilicaFlickable {
         anchors.fill: parent
@@ -14,7 +70,10 @@ Page {
 
         Column {
             id: column
-            width: page.width
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Screen.sizeCategory >= Screen.Large
+                   ? Math.min(page.width, Theme.itemSizeHuge * 6)
+                   : page.width
             spacing: Theme.paddingMedium
 
             PageHeader {
@@ -33,7 +92,7 @@ Page {
             DetailItem {
                 label: qsTr("Server Version")
                 value: appController.serverVersion.length > 0
-                       ? (appController.serverVersion + " (schema v" + appController.schemaVersion + ")")
+                       ? qsTr("%1 (schema v%2)").arg(appController.serverVersion).arg(appController.schemaVersion)
                        : "-"
             }
 
@@ -73,6 +132,7 @@ Page {
                 onActiveFocusChanged: {
                     if (!activeFocus && text !== appController.sendspinClientName) {
                         appController.sendspinClientName = text
+                        appController.sendspinPlayer.reconnect()
                     }
                 }
             }
@@ -152,13 +212,21 @@ Page {
             }
 
             Slider {
+                id: bufferSlider
                 width: parent.width
                 label: qsTr("Jitter Buffer Size")
                 minimumValue: 80
                 maximumValue: 1000
                 stepSize: 10
-                value: appController.bufferMs
-                valueText: Math.round(value) + " ms"
+                valueText: qsTr("%1 ms").arg(Math.round(value))
+
+                Binding {
+                    target: bufferSlider
+                    property: "value"
+                    value: appController.bufferMs
+                    when: !bufferSlider.pressed
+                }
+
                 onReleased: appController.bufferMs = Math.round(value)
             }
 
@@ -182,6 +250,21 @@ Page {
                        .arg(appController.sendspinPlayer.bufferMs)
             }
 
+            DetailItem {
+                visible: appController.sendspinMode === "direct"
+                label: qsTr("Direct Key Pairing")
+                value: appController.sendspinPlayer.hasDirectPairing
+                       ? qsTr("Paired")
+                       : qsTr("Not paired")
+            }
+
+            DetailItem {
+                visible: appController.sendspinMode === "direct"
+                         && appController.sendspinPlayer.localPublicKeyBase64.length > 0
+                label: qsTr("Device Public Key")
+                value: appController.sendspinPlayer.localPublicKeyBase64
+            }
+
             ButtonLayout {
                 Button {
                     text: qsTr("Reconnect Sendspin")
@@ -191,6 +274,11 @@ Page {
                     visible: appController.sendspinMode === "direct"
                     text: qsTr("Generate Direct Keys")
                     onClicked: appController.sendspinPlayer.generateAndSaveDirectKeys()
+                }
+                Button {
+                    visible: appController.sendspinMode === "direct"
+                    text: qsTr("Pair Server Key")
+                    onClicked: pageStack.push(pairingDialogComponent)
                 }
             }
 
@@ -206,13 +294,21 @@ Page {
             }
 
             Slider {
+                id: btOffsetSlider
                 width: parent.width
                 label: qsTr("Bluetooth A2DP Sync Offset")
                 minimumValue: 0
                 maximumValue: 500
                 stepSize: 10
-                value: appController.bluetoothMonitor.syncOffsetMs
-                valueText: "+" + Math.round(value) + " ms"
+                valueText: qsTr("+%1 ms").arg(Math.round(value))
+
+                Binding {
+                    target: btOffsetSlider
+                    property: "value"
+                    value: appController.bluetoothMonitor.syncOffsetMs
+                    when: !btOffsetSlider.pressed
+                }
+
                 onReleased: appController.bluetoothMonitor.syncOffsetMs = Math.round(value)
             }
 
@@ -229,16 +325,13 @@ Page {
 
             DetailItem {
                 label: qsTr("Disk Usage")
-                value: qsTr("%1 MB / 100 MB").arg(page.cacheMb)
+                value: qsTr("%1 MB / 100 MB").arg(Number(page.cacheMb).toLocaleString(Qt.locale(), 'f', 1))
             }
 
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: qsTr("Clear Artwork Cache")
-                onClicked: {
-                    appController.clearArtworkCache()
-                    page.cacheMb = Math.round((appController.artworkCacheBytes() / (1024.0 * 1024.0)) * 10) / 10
-                }
+                onClicked: appController.clearArtworkCache()
             }
         }
 

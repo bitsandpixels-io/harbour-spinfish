@@ -7,7 +7,11 @@ DockedPanel {
     dock: Dock.Bottom
     width: parent.width
     height: Theme.itemSizeLarge
-    open: appController.connected && appController.playerModel.hasActiveMedia
+    open: appController.connected
+          && appController.playerModel.hasActiveMedia
+          && !(pageStack.currentPage
+               && (pageStack.currentPage.suppressMiniPlayer === true
+                   || pageStack.currentPage.isDialog === true))
 
     Rectangle {
         anchors.fill: parent
@@ -16,14 +20,14 @@ DockedPanel {
         Rectangle {
             anchors.top: parent.top
             width: parent.width
-            height: 1
+            height: Math.max(1, Math.round(Theme.pixelRatio))
             color: Theme.rgba(Theme.highlightColor, 0.25)
         }
 
         Rectangle {
             anchors.top: parent.top
             anchors.left: parent.left
-            height: 2
+            height: Math.max(2, Math.round(2 * Theme.pixelRatio))
             width: appController.playerModel.activeDuration > 0
                    ? parent.width * Math.min(1.0, Math.max(0.0,
                          appController.playerModel.activeElapsedTime / appController.playerModel.activeDuration))
@@ -39,7 +43,12 @@ DockedPanel {
             top: parent.top
             bottom: parent.bottom
         }
-        onClicked: pageStack.push(Qt.resolvedUrl("../pages/NowPlayingPage.qml"))
+        onClicked: {
+            if (!pageStack.busy
+                    && !(pageStack.currentPage && pageStack.currentPage.suppressMiniPlayer === true)) {
+                pageStack.push(Qt.resolvedUrl("../pages/NowPlayingPage.qml"))
+            }
+        }
 
         Row {
             anchors {
@@ -66,7 +75,7 @@ DockedPanel {
                     asynchronous: true
                 }
 
-                Image {
+                Icon {
                     anchors.centerIn: parent
                     visible: artImg.status !== Image.Ready
                     source: "image://theme/icon-m-music"
@@ -92,14 +101,13 @@ DockedPanel {
                 Label {
                     width: parent.width
                     text: {
-                        var parts = []
-                        if (appController.playerModel.activeArtist.length > 0) {
-                            parts.push(appController.playerModel.activeArtist)
+                        var artist = appController.playerModel.activeArtist
+                        var player = appController.playerModel.activePlayerName
+                        if (artist.length > 0 && player.length > 0) {
+                            //: %1 is artist name, %2 is player name
+                            return qsTr("%1 • %2").arg(artist).arg(player)
                         }
-                        if (appController.playerModel.activePlayerName.length > 0) {
-                            parts.push(appController.playerModel.activePlayerName)
-                        }
-                        return parts.join(" • ")
+                        return artist.length > 0 ? artist : player
                     }
                     font.pixelSize: Theme.fontSizeExtraSmall
                     color: Theme.secondaryColor

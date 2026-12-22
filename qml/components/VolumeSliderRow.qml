@@ -28,7 +28,8 @@ Row {
         minimumValue: 0
         maximumValue: 100
         stepSize: 1
-        valueText: Math.round(value) + "%"
+        //: Volume percentage
+        valueText: qsTr("%1%").arg(Math.round(value))
 
         Binding {
             target: volSlider

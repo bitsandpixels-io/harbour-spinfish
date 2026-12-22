@@ -2,7 +2,7 @@ import QtQuick 2.6
 import Sailfish.Silica 1.0
 
 Page {
-    id: sheet
+    id: pickerPage
     allowedOrientations: Orientation.All
 
     SilicaListView {
@@ -27,6 +27,7 @@ Page {
         }
 
         delegate: ListItem {
+            id: pickerDelegate
             width: listView.width
             contentHeight: Theme.itemSizeMedium
             highlighted: down || model.isActiveSelection
@@ -44,11 +45,12 @@ Page {
                 }
                 spacing: Theme.paddingMedium
 
-                Image {
+                Icon {
                     anchors.verticalCenter: parent.verticalCenter
                     source: model.isGroup
                             ? "image://theme/icon-m-speaker"
                             : "image://theme/icon-m-media-artists"
+                    highlighted: pickerDelegate.highlighted
                     width: Theme.iconSizeMedium
                     height: Theme.iconSizeMedium
                     opacity: model.available ? 1.0 : 0.4
@@ -73,9 +75,11 @@ Page {
                                 return qsTr("Unavailable")
                             }
                             if (model.currentTitle.length > 0) {
-                                return model.currentArtist.length > 0
-                                       ? model.currentTitle + " — " + model.currentArtist
-                                       : model.currentTitle
+                                if (model.currentArtist.length > 0) {
+                                    //: %1 is track title, %2 is artist name
+                                    return qsTr("%1 — %2").arg(model.currentTitle).arg(model.currentArtist)
+                                }
+                                return model.currentTitle
                             }
                             return model.playbackState === "playing"
                                    ? qsTr("Playing")
@@ -87,10 +91,11 @@ Page {
                     }
                 }
 
-                Image {
+                Icon {
                     anchors.verticalCenter: parent.verticalCenter
                     visible: model.isActiveSelection
                     source: "image://theme/icon-s-installed"
+                    highlighted: true
                     width: Theme.iconSizeSmall
                     height: Theme.iconSizeSmall
                 }

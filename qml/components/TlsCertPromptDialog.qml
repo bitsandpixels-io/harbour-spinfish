@@ -3,7 +3,12 @@ import Sailfish.Silica 1.0
 
 Dialog {
     id: dialog
+    readonly property bool isTlsCertDialog: true
+    readonly property bool suppressMiniPlayer: true
+    readonly property bool isDialog: true
+
     allowedOrientations: Orientation.All
+    canAccept: appController.pendingTlsFingerprint.length > 0
 
     onAccepted: appController.trustPendingCertificate()
     onRejected: appController.rejectPendingCertificate()
@@ -14,7 +19,10 @@ Dialog {
 
         Column {
             id: column
-            width: dialog.width
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Screen.sizeCategory >= Screen.Large
+                   ? Math.min(dialog.width, Theme.itemSizeHuge * 6)
+                   : dialog.width
             spacing: Theme.paddingMedium
 
             DialogHeader {

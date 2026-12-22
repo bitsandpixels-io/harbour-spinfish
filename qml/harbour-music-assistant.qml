@@ -26,12 +26,82 @@ ApplicationWindow {
             }
         }
         onTlsPromptRequested: {
-            pageStack.push(tlsCertDialogComponent)
+            if (!(pageStack.currentPage && pageStack.currentPage.isTlsCertDialog)) {
+                pageStack.push(tlsCertDialogComponent)
+            }
+        }
+        onActionNotification: {
+            notificationBanner.show(message)
         }
     }
 
     MiniPlayerBar {
         id: miniPlayerBar
+    }
+
+    Rectangle {
+        id: notificationBanner
+
+        property string text: ""
+        property bool shown: false
+
+        function show(message) {
+            if (!message || message.length === 0) {
+                return
+            }
+            text = message
+            shown = true
+            hideTimer.restart()
+        }
+
+        anchors {
+            left: parent.left
+            right: parent.right
+            bottom: miniPlayerBar.open ? miniPlayerBar.top : parent.bottom
+            margins: Theme.paddingMedium
+        }
+        z: 100
+        height: notifLabel.height + Theme.paddingMedium * 2
+        radius: Theme.paddingSmall
+        color: Theme.rgba(Theme.highlightDimmerColor, 0.96)
+        border.color: Theme.rgba(Theme.highlightColor, 0.45)
+        border.width: Theme.pixelRatio
+        opacity: shown ? 1.0 : 0.0
+        visible: opacity > 0.01
+
+        Behavior on opacity {
+            FadeAnimator { duration: 200 }
+        }
+
+        Timer {
+            id: hideTimer
+            interval: 3500
+            onTriggered: notificationBanner.shown = false
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: {
+                hideTimer.stop()
+                notificationBanner.shown = false
+            }
+        }
+
+        Label {
+            id: notifLabel
+            anchors {
+                left: parent.left
+                right: parent.right
+                verticalCenter: parent.verticalCenter
+                margins: Theme.paddingMedium
+            }
+            text: notificationBanner.text
+            color: Theme.primaryColor
+            font.pixelSize: Theme.fontSizeSmall
+            wrapMode: Text.Wrap
+            maximumLineCount: 3
+            truncationMode: TruncationMode.Fade
+        }
     }
 
     Component {

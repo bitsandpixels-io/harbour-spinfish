@@ -30,6 +30,7 @@ Page {
     readonly property string effectiveImage: effectiveItem.imageUrl || page.imageUrl
     readonly property string effectiveUri: effectiveItem.uri || page.uri
     readonly property bool effectiveFavorite: !!effectiveItem.favorite
+    readonly property real coverSize: Math.min(Theme.itemSizeHuge, Math.round(page.width * 0.28))
 
     SilicaFlickable {
         anchors.fill: parent
@@ -37,23 +38,20 @@ Page {
         contentHeight: column.height + Theme.paddingLarge
 
         PullDownMenu {
+            visible: page.effectiveUri.length > 0
             MenuItem {
-                visible: page.effectiveUri.length > 0
                 text: qsTr("Play Now")
                 onClicked: appController.playerModel.playMedia(page.effectiveUri, "play")
             }
             MenuItem {
-                visible: page.effectiveUri.length > 0
                 text: qsTr("Replace Queue")
                 onClicked: appController.playerModel.playMedia(page.effectiveUri, "replace")
             }
             MenuItem {
-                visible: page.effectiveUri.length > 0
                 text: qsTr("Add to Queue")
                 onClicked: appController.playerModel.playMedia(page.effectiveUri, "add")
             }
             MenuItem {
-                visible: page.effectiveUri.length > 0
                 text: qsTr("Start Radio")
                 onClicked: appController.playerModel.playMedia(page.effectiveUri, "replace", true)
             }
@@ -74,8 +72,8 @@ Page {
                 spacing: Theme.paddingLarge
 
                 Rectangle {
-                    width: Theme.itemSizeHuge
-                    height: Theme.itemSizeHuge
+                    width: page.coverSize
+                    height: page.coverSize
                     radius: page.mediaType === "artist" ? width / 2 : Theme.paddingSmall
                     color: Theme.rgba(Theme.highlightBackgroundColor, 0.15)
                     clip: true
@@ -89,7 +87,7 @@ Page {
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
                     }
-                    Image {
+                    Icon {
                         anchors.centerIn: parent
                         visible: coverImg.status !== Image.Ready
                         source: "image://theme/icon-m-music"
@@ -99,7 +97,7 @@ Page {
                 }
 
                 Column {
-                    width: parent.width - Theme.itemSizeHuge - Theme.paddingLarge
+                    width: parent.width - page.coverSize - Theme.paddingLarge
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: Theme.paddingSmall
 
@@ -123,7 +121,8 @@ Page {
                         maximumLineCount: 2
                     }
 
-                    Row {
+                    Flow {
+                        width: parent.width
                         spacing: Theme.paddingMedium
 
                         IconButton {
@@ -173,6 +172,23 @@ Page {
                 visible: running
             }
 
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                visible: detailModel.errorText.length > 0
+                wrapMode: Text.Wrap
+                color: Theme.errorColor
+                font.pixelSize: Theme.fontSizeSmall
+                text: detailModel.errorText
+            }
+
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: detailModel.errorText.length > 0 && !detailModel.loading
+                text: qsTr("Retry")
+                onClicked: detailModel.reload()
+            }
+
             // Albums (Artist view)
             SectionHeader {
                 text: qsTr("Albums")
@@ -217,7 +233,8 @@ Page {
                 delegate: MediaItemDelegate {
                     width: column.width
                     titleText: (modelData.trackNumber > 0 && page.mediaType === "album")
-                               ? (modelData.trackNumber + ". " + (modelData.name || ""))
+                               //: %1 is track number, %2 is track title
+                               ? qsTr("%1. %2").arg(modelData.trackNumber).arg(modelData.name || "")
                                : (modelData.name || "")
                     subtitleText: modelData.subtitle || ""
                     durationText: modelData.durationText || ""
@@ -248,6 +265,7 @@ Page {
             Repeater {
                 model: effectiveItem.chapters || []
                 delegate: BackgroundItem {
+                    id: chapterItem
                     width: column.width
                     height: Theme.itemSizeSmall
                     onClicked: {
@@ -268,7 +286,7 @@ Page {
                             anchors.verticalCenter: parent.verticalCenter
                             width: parent.width - timeLabel.width - Theme.paddingMedium
                             text: modelData.name || qsTr("Chapter %1").arg(index + 1)
-                            color: parent.parent.highlighted ? Theme.highlightColor : Theme.primaryColor
+                            color: chapterItem.highlighted ? Theme.highlightColor : Theme.primaryColor
                             truncationMode: TruncationMode.Fade
                         }
 

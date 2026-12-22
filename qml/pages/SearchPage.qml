@@ -5,7 +5,15 @@ import "../components"
 
 Page {
     id: page
+    property bool _initialFocusDone: false
     allowedOrientations: Orientation.All
+
+    onStatusChanged: {
+        if (status === PageStatus.Active && !_initialFocusDone) {
+            _initialFocusDone = true
+            searchField.forceActiveFocus()
+        }
+    }
 
     SearchModel {
         id: searchModel
@@ -54,6 +62,7 @@ Page {
             spacing: Theme.paddingSmall
 
             PageHeader {
+                id: pageHeader
                 title: qsTr("Search")
             }
 
@@ -67,7 +76,6 @@ Page {
                     searchModel.searchNow()
                     focus = false
                 }
-                Component.onCompleted: forceActiveFocus()
             }
 
             BusyIndicator {
@@ -108,14 +116,28 @@ Page {
             }
         }
 
-        ViewPlaceholder {
-            enabled: !searchModel.loading && searchModel.totalCount === 0
-            text: searchField.text.length > 0
-                  ? qsTr("No search results")
-                  : qsTr("Search Music Assistant")
-            hintText: searchField.text.length > 0
-                      ? qsTr("Try a different query")
-                      : qsTr("Type above to search across all providers")
+        Item {
+            anchors {
+                top: parent.top
+                topMargin: pageHeader.height + searchField.height
+                left: parent.left
+                right: parent.right
+                bottom: parent.bottom
+            }
+
+            ViewPlaceholder {
+                enabled: !searchModel.loading && searchModel.totalCount === 0
+                text: searchModel.errorText.length > 0
+                      ? searchModel.errorText
+                      : (searchField.text.length > 0
+                         ? qsTr("No search results")
+                         : qsTr("Search Music Assistant"))
+                hintText: searchModel.errorText.length > 0
+                          ? qsTr("Check your connection and try again")
+                          : (searchField.text.length > 0
+                             ? qsTr("Try a different query")
+                             : qsTr("Type above to search across all providers"))
+            }
         }
 
         VerticalScrollDecorator { }

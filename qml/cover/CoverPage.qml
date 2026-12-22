@@ -23,51 +23,64 @@ CoverBackground {
         }
     }
 
-    Column {
+    Item {
         anchors {
+            top: parent.top
             left: parent.left
             right: parent.right
-            verticalCenter: parent.verticalCenter
+            bottom: parent.bottom
+            topMargin: Theme.paddingLarge
             leftMargin: Theme.paddingMedium
             rightMargin: Theme.paddingMedium
-        }
-        spacing: Theme.paddingSmall
-
-        Label {
-            width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            text: appController.playerModel.hasActiveMedia
-                  ? appController.playerModel.activeTitle
-                  : qsTr("Music Assistant")
-            color: Theme.primaryColor
-            font.pixelSize: Theme.fontSizeMedium
-            wrapMode: Text.Wrap
-            maximumLineCount: 2
-            truncationMode: TruncationMode.Fade
+            bottomMargin: coverActions.enabled ? (Theme.itemSizeLarge + Theme.paddingMedium) : Theme.paddingLarge
         }
 
-        Label {
+        Column {
+            anchors.centerIn: parent
             width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            visible: text.length > 0
-            text: appController.playerModel.activeArtist
-            color: Theme.highlightColor
-            font.pixelSize: Theme.fontSizeSmall
-            truncationMode: TruncationMode.Fade
-        }
+            spacing: Theme.paddingSmall
 
-        Label {
-            width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            visible: text.length > 0
-            text: appController.playerModel.activePlayerName
-            color: Theme.secondaryColor
-            font.pixelSize: Theme.fontSizeExtraSmall
-            truncationMode: TruncationMode.Fade
+            Label {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: !appController.connected
+                      ? qsTr("Disconnected")
+                      : (appController.playerModel.hasActiveMedia
+                         ? appController.playerModel.activeTitle
+                         : qsTr("Music Assistant"))
+                color: Theme.primaryColor
+                font.pixelSize: Theme.fontSizeMedium
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                truncationMode: TruncationMode.Fade
+            }
+
+            Label {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                visible: appController.connected && text.length > 0
+                text: appController.playerModel.activeArtist
+                color: Theme.highlightColor
+                font.pixelSize: Theme.fontSizeSmall
+                truncationMode: TruncationMode.Fade
+            }
+
+            Label {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                visible: text.length > 0
+                text: appController.connected
+                      ? appController.playerModel.activePlayerName
+                      : qsTr("Tap to connect")
+                color: Theme.secondaryColor
+                font.pixelSize: Theme.fontSizeExtraSmall
+                truncationMode: TruncationMode.Fade
+            }
         }
     }
 
     CoverActionList {
+        id: coverActions
         enabled: appController.connected && appController.playerModel.hasActivePlayer
 
         CoverAction {

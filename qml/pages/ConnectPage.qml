@@ -3,12 +3,18 @@ import Sailfish.Silica 1.0
 
 Page {
     id: page
-    allowedOrientations: Orientation.All
 
     property bool tokenAuthMode: false
+    property bool cleartextConfirmed: false
+
+    allowedOrientations: Orientation.All
 
     function submitConnect() {
         if (appController.busy || serverUrlField.text.length === 0) {
+            return
+        }
+        if (appController.isCleartextRemoteUrl(serverUrlField.text) && !cleartextConfirmed) {
+            pageStack.push(cleartextWarningDialog)
             return
         }
         if (page.tokenAuthMode) {
@@ -17,6 +23,45 @@ Page {
             appController.connectWithCredentials(serverUrlField.text,
                                                  usernameField.text,
                                                  passwordField.text)
+        }
+    }
+
+    Component {
+        id: cleartextWarningDialog
+        Dialog {
+            id: warnDlg
+            readonly property bool isDialog: true
+            allowedOrientations: Orientation.All
+
+            onAccepted: {
+                page.cleartextConfirmed = true
+                page.submitConnect()
+            }
+
+            SilicaFlickable {
+                anchors.fill: parent
+                contentHeight: warnCol.height + Theme.paddingLarge
+
+                Column {
+                    id: warnCol
+                    width: warnDlg.width
+                    spacing: Theme.paddingMedium
+
+                    DialogHeader {
+                        title: qsTr("Unencrypted Connection")
+                        acceptText: qsTr("Connect Anyway")
+                        cancelText: qsTr("Cancel")
+                    }
+
+                    Label {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * Theme.horizontalPageMargin
+                        wrapMode: Text.Wrap
+                        color: Theme.primaryColor
+                        text: qsTr("This URL uses plain HTTP for a non-local host. Your credentials and token will be sent unencrypted over the network.")
+                    }
+                }
+            }
         }
     }
 
@@ -41,7 +86,10 @@ Page {
 
         Column {
             id: column
-            width: page.width
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Screen.sizeCategory >= Screen.Large
+                   ? Math.min(page.width, Theme.itemSizeHuge * 6)
+                   : page.width
             spacing: Theme.paddingMedium
 
             PageHeader {
@@ -63,6 +111,7 @@ Page {
             Repeater {
                 model: appController.discovery.servers
                 delegate: BackgroundItem {
+                    id: serverItem
                     width: column.width
                     height: Theme.itemSizeMedium
                     onClicked: {
@@ -80,14 +129,14 @@ Page {
                         Label {
                             width: parent.width
                             text: modelData.name
-                            color: parent.parent.highlighted ? Theme.highlightColor : Theme.primaryColor
+                            color: serverItem.highlighted ? Theme.highlightColor : Theme.primaryColor
                             truncationMode: TruncationMode.Fade
                         }
                         Label {
                             width: parent.width
                             text: modelData.url
                             font.pixelSize: Theme.fontSizeExtraSmall
-                            color: parent.parent.highlighted ? Theme.secondaryHighlightColor : Theme.secondaryColor
+                            color: serverItem.highlighted ? Theme.secondaryHighlightColor : Theme.secondaryColor
                             truncationMode: TruncationMode.Fade
                         }
                     }
@@ -104,8 +153,10 @@ Page {
                 label: qsTr("Server URL")
                 placeholderText: qsTr("http://192.168.1.10:8095")
                 inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                EnterKey.enabled: text.length > 0
                 EnterKey.iconSource: "image://theme/icon-m-enter-next"
                 EnterKey.onClicked: tokenAuthMode ? tokenField.focus = true : usernameField.focus = true
+                onTextChanged: page.cleartextConfirmed = false
                 Component.onCompleted: {
                     if (appController.serverUrl.length > 0) {
                         text = appController.serverUrl
@@ -121,10 +172,22 @@ Page {
                 }
             }
 
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                visible: serverUrlField.text.length > 0
+                         && appController.isCleartextRemoteUrl(serverUrlField.text)
+                wrapMode: Text.Wrap
+                color: Theme.secondaryHighlightColor
+                font.pixelSize: Theme.fontSizeExtraSmall
+                text: qsTr("Warning: Cleartext HTTP on a remote host does not encrypt credentials. Prefer HTTPS.")
+            }
+
             ComboBox {
                 id: authModeCombo
                 width: parent.width
                 label: qsTr("Sign-in Method")
+                currentIndex: page.tokenAuthMode ? 1 : 0
                 menu: ContextMenu {
                     MenuItem {
                         text: qsTr("Username & Password")
@@ -144,6 +207,7 @@ Page {
                 label: qsTr("Username")
                 placeholderText: qsTr("Music Assistant username")
                 inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                EnterKey.enabled: text.length > 0
                 EnterKey.iconSource: "image://theme/icon-m-enter-next"
                 EnterKey.onClicked: passwordField.focus = true
             }
@@ -153,6 +217,7 @@ Page {
                 width: parent.width
                 visible: !page.tokenAuthMode
                 label: qsTr("Password")
+                EnterKey.enabled: text.length > 0 && serverUrlField.text.length > 0
                 EnterKey.iconSource: "image://theme/icon-m-enter-accept"
                 EnterKey.onClicked: page.submitConnect()
             }
@@ -163,6 +228,7 @@ Page {
                 visible: page.tokenAuthMode
                 label: qsTr("Access Token")
                 placeholderText: qsTr("Paste token from MA Settings -> Profile")
+                EnterKey.enabled: text.length > 0 && serverUrlField.text.length > 0
                 EnterKey.iconSource: "image://theme/icon-m-enter-accept"
                 EnterKey.onClicked: page.submitConnect()
             }
@@ -172,7 +238,7 @@ Page {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 visible: appController.errorMessage !== ""
                 wrapMode: Text.Wrap
-                color: "#ff6b6b"
+                color: Theme.errorColor
                 font.pixelSize: Theme.fontSizeSmall
                 text: appController.errorMessage
             }

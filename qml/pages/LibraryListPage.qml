@@ -10,6 +10,19 @@ Page {
     property string mediaType: "album"
     property string pageTitle: qsTr("Library")
 
+    function filterPlaceholder(type) {
+        switch (type) {
+        case "artist": return qsTr("Filter artists")
+        case "album": return qsTr("Filter albums")
+        case "track": return qsTr("Filter tracks")
+        case "playlist": return qsTr("Filter playlists")
+        case "radio": return qsTr("Filter radios")
+        case "podcast": return qsTr("Filter podcasts")
+        case "audiobook": return qsTr("Filter audiobooks")
+        default: return qsTr("Filter items")
+        }
+    }
+
     LibraryListModel {
         id: libraryModel
         client: appController.maClient
@@ -40,20 +53,8 @@ Page {
                 }
             }
             MenuItem {
-                text: qsTr("Sort: Name (A-Z)")
-                onClicked: libraryModel.orderBy = "sort_name"
-            }
-            MenuItem {
-                text: qsTr("Sort: Recently Added")
-                onClicked: libraryModel.orderBy = "timestamp_added"
-            }
-            MenuItem {
-                text: qsTr("Sort: Play Count")
-                onClicked: libraryModel.orderBy = "play_count"
-            }
-            MenuItem {
-                text: qsTr("Sort: Random")
-                onClicked: libraryModel.orderBy = "random"
+                text: qsTr("Refresh")
+                onClicked: libraryModel.reload()
             }
         }
 
@@ -67,10 +68,39 @@ Page {
             SearchField {
                 id: searchField
                 width: parent.width
-                placeholderText: qsTr("Filter %1").arg(page.pageTitle.toLowerCase())
+                placeholderText: page.filterPlaceholder(page.mediaType)
                 onTextChanged: libraryModel.searchQuery = text
                 EnterKey.iconSource: "image://theme/icon-m-search"
                 EnterKey.onClicked: focus = false
+            }
+
+            ComboBox {
+                width: parent.width
+                label: qsTr("Sort By")
+                currentIndex: {
+                    if (libraryModel.orderBy === "timestamp_added") return 1
+                    if (libraryModel.orderBy === "play_count") return 2
+                    if (libraryModel.orderBy === "random") return 3
+                    return 0
+                }
+                menu: ContextMenu {
+                    MenuItem {
+                        text: qsTr("Name (A–Z)")
+                        onClicked: libraryModel.orderBy = "sort_name"
+                    }
+                    MenuItem {
+                        text: qsTr("Recently Added")
+                        onClicked: libraryModel.orderBy = "timestamp_added"
+                    }
+                    MenuItem {
+                        text: qsTr("Play Count")
+                        onClicked: libraryModel.orderBy = "play_count"
+                    }
+                    MenuItem {
+                        text: qsTr("Random")
+                        onClicked: libraryModel.orderBy = "random"
+                    }
+                }
             }
         }
 

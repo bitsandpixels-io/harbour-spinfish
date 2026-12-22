@@ -83,10 +83,11 @@ Page {
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
                     }
-                    Image {
+                    Icon {
                         anchors.centerIn: parent
                         visible: qArt.status !== Image.Ready
                         source: "image://theme/icon-m-music"
+                        highlighted: qItem.highlighted
                         width: Theme.iconSizeSmallPlus
                         height: Theme.iconSizeSmallPlus
                     }
@@ -108,7 +109,8 @@ Page {
                         width: parent.width
                         visible: text.length > 0
                         text: model.artist.length > 0 && model.album.length > 0
-                              ? model.artist + " • " + model.album
+                              //: %1 is artist name, %2 is album title
+                              ? qsTr("%1 • %2").arg(model.artist).arg(model.album)
                               : (model.artist.length > 0 ? model.artist : model.album)
                         font.pixelSize: Theme.fontSizeExtraSmall
                         color: model.isCurrent ? Theme.secondaryHighlightColor : Theme.secondaryColor
@@ -135,8 +137,12 @@ Page {
 
         ViewPlaceholder {
             enabled: listView.count === 0 && !appController.queueModel.loading
-            text: qsTr("Queue is empty")
-            hintText: qsTr("Play or enqueue music from your library")
+            text: appController.queueModel.errorText.length > 0
+                  ? appController.queueModel.errorText
+                  : qsTr("Queue is empty")
+            hintText: appController.queueModel.errorText.length > 0
+                      ? qsTr("Pull down to refresh")
+                      : qsTr("Play or enqueue music from your library")
         }
 
         VerticalScrollDecorator { }

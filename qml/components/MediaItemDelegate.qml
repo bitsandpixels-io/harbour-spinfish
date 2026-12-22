@@ -17,6 +17,9 @@ ListItem {
     property bool isPlayable: true
     property bool isFolder: false
     property string fallbackIcon: "image://theme/icon-m-music"
+    readonly property bool hasPlayableContext: isPlayable && uri.length > 0
+    readonly property bool hasFavoriteAction: uri.length > 0 && !isFolder
+    readonly property bool hasContextMenu: hasPlayableContext || hasFavoriteAction
 
     signal itemClicked()
 
@@ -25,45 +28,46 @@ ListItem {
 
     onClicked: itemClicked()
 
-    menu: ContextMenu {
-        MenuItem {
-            visible: delegateItem.isPlayable && delegateItem.uri.length > 0
-            text: qsTr("Play Now")
-            onClicked: appController.playerModel.playMedia(delegateItem.uri, "play")
-        }
-        MenuItem {
-            visible: delegateItem.isPlayable && delegateItem.uri.length > 0
-            text: qsTr("Replace Queue")
-            onClicked: appController.playerModel.playMedia(delegateItem.uri, "replace")
-        }
-        MenuItem {
-            visible: delegateItem.isPlayable && delegateItem.uri.length > 0
-            text: qsTr("Play Next")
-            onClicked: appController.playerModel.playMedia(delegateItem.uri, "next")
-        }
-        MenuItem {
-            visible: delegateItem.isPlayable && delegateItem.uri.length > 0
-            text: qsTr("Add to Queue")
-            onClicked: appController.playerModel.playMedia(delegateItem.uri, "add")
-        }
-        MenuItem {
-            visible: delegateItem.isPlayable && delegateItem.uri.length > 0
-                     && (delegateItem.mediaType === "track"
-                         || delegateItem.mediaType === "album"
-                         || delegateItem.mediaType === "artist"
-                         || delegateItem.mediaType === "playlist")
-            text: qsTr("Start Radio")
-            onClicked: appController.playerModel.playMedia(delegateItem.uri, "replace", true)
-        }
-        MenuItem {
-            visible: delegateItem.uri.length > 0 && !delegateItem.isFolder
-            text: delegateItem.favorite ? qsTr("Remove from Favorites") : qsTr("Add to Favorites")
-            onClicked: appController.toggleFavorite(
-                           delegateItem.uri,
-                           delegateItem.mediaType,
-                           delegateItem.libraryItemId,
-                           delegateItem.itemId,
-                           delegateItem.favorite)
+    menu: hasContextMenu ? contextMenuComponent : null
+
+    Component {
+        id: contextMenuComponent
+
+        ContextMenu {
+            MenuItem {
+                visible: delegateItem.hasPlayableContext
+                text: qsTr("Play Now")
+                onClicked: appController.playerModel.playMedia(delegateItem.uri, "play")
+            }
+            MenuItem {
+                visible: delegateItem.hasPlayableContext
+                text: qsTr("Play Next")
+                onClicked: appController.playerModel.playMedia(delegateItem.uri, "next")
+            }
+            MenuItem {
+                visible: delegateItem.hasPlayableContext
+                text: qsTr("Add to Queue")
+                onClicked: appController.playerModel.playMedia(delegateItem.uri, "add")
+            }
+            MenuItem {
+                visible: delegateItem.hasPlayableContext
+                         && (delegateItem.mediaType === "track"
+                             || delegateItem.mediaType === "album"
+                             || delegateItem.mediaType === "artist"
+                             || delegateItem.mediaType === "playlist")
+                text: qsTr("Start Radio")
+                onClicked: appController.playerModel.playMedia(delegateItem.uri, "replace", true)
+            }
+            MenuItem {
+                visible: delegateItem.hasFavoriteAction
+                text: delegateItem.favorite ? qsTr("Remove from Favorites") : qsTr("Add to Favorites")
+                onClicked: appController.toggleFavorite(
+                               delegateItem.uri,
+                               delegateItem.mediaType,
+                               delegateItem.libraryItemId,
+                               delegateItem.itemId,
+                               delegateItem.favorite)
+            }
         }
     }
 
@@ -96,12 +100,13 @@ ListItem {
                 cache: true
             }
 
-            Image {
+            Icon {
                 anchors.centerIn: parent
                 visible: thumbImage.status !== Image.Ready
                 source: delegateItem.isFolder
                         ? "image://theme/icon-m-folder"
                         : delegateItem.fallbackIcon
+                highlighted: delegateItem.highlighted
                 width: Theme.iconSizeSmallPlus
                 height: Theme.iconSizeSmallPlus
                 opacity: 0.7
@@ -142,10 +147,11 @@ ListItem {
             }
             spacing: Theme.paddingSmall
 
-            Image {
+            Icon {
                 visible: delegateItem.favorite
                 anchors.verticalCenter: parent.verticalCenter
                 source: "image://theme/icon-s-favorite"
+                highlighted: delegateItem.highlighted
                 width: Theme.iconSizeExtraSmall
                 height: Theme.iconSizeExtraSmall
             }

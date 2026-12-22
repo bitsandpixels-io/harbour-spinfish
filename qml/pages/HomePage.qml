@@ -81,9 +81,10 @@ Page {
 
             // Active player selector chip
             BackgroundItem {
+                id: playerPickerChip
                 width: parent.width
-                height: Theme.itemSizeSmall
-                onClicked: pageStack.push(Qt.resolvedUrl("../components/PlayerPickerSheet.qml"))
+                height: Math.max(Theme.itemSizeSmall, chipCol.implicitHeight + Theme.paddingSmall)
+                onClicked: pageStack.push(Qt.resolvedUrl("../components/PlayerPickerPage.qml"))
 
                 Row {
                     anchors {
@@ -93,27 +94,43 @@ Page {
                     }
                     spacing: Theme.paddingMedium
 
-                    Image {
+                    Icon {
                         anchors.verticalCenter: parent.verticalCenter
                         source: "image://theme/icon-m-speaker"
+                        highlighted: playerPickerChip.highlighted
                         width: Theme.iconSizeSmallPlus
                         height: Theme.iconSizeSmallPlus
                     }
 
-                    Label {
+                    Column {
+                        id: chipCol
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - Theme.iconSizeSmallPlus - Theme.iconSizeSmall - 2 * Theme.paddingMedium
-                        text: appController.playerModel.hasActivePlayer
-                              ? qsTr("Player: %1").arg(appController.playerModel.activePlayerName)
-                              : qsTr("Select Player")
-                        color: Theme.highlightColor
-                        font.pixelSize: Theme.fontSizeSmall
-                        truncationMode: TruncationMode.Fade
+
+                        Label {
+                            width: parent.width
+                            visible: appController.playerModel.hasActivePlayer
+                            text: qsTr("Active Player")
+                            color: Theme.secondaryHighlightColor
+                            font.pixelSize: Theme.fontSizeExtraSmall
+                            truncationMode: TruncationMode.Fade
+                        }
+
+                        Label {
+                            width: parent.width
+                            text: appController.playerModel.hasActivePlayer
+                                  ? appController.playerModel.activePlayerName
+                                  : qsTr("Select Player")
+                            color: Theme.highlightColor
+                            font.pixelSize: Theme.fontSizeSmall
+                            truncationMode: TruncationMode.Fade
+                        }
                     }
 
-                    Image {
+                    Icon {
                         anchors.verticalCenter: parent.verticalCenter
                         source: "image://theme/icon-m-right"
+                        highlighted: playerPickerChip.highlighted
                         width: Theme.iconSizeSmall
                         height: Theme.iconSizeSmall
                     }
@@ -126,6 +143,16 @@ Page {
                 running: homeModel.loading && homeModel.recentlyPlayed.length === 0
                          && homeModel.recommendations.length === 0
                 visible: running
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                visible: homeModel.errorText.length > 0
+                wrapMode: Text.Wrap
+                color: Theme.errorColor
+                font.pixelSize: Theme.fontSizeSmall
+                text: homeModel.errorText
             }
 
             // Recently Played horizontal carousel
@@ -146,6 +173,7 @@ Page {
                 clip: true
 
                 delegate: BackgroundItem {
+                    id: recItem
                     width: Theme.itemSizeExtraLarge * 1.15
                     height: ListView.view.height
                     onClicked: page.openOrPlayItem(modelData)
@@ -170,10 +198,11 @@ Page {
                                 fillMode: Image.PreserveAspectCrop
                                 asynchronous: true
                             }
-                            Image {
+                            Icon {
                                 anchors.centerIn: parent
                                 visible: recImg.status !== Image.Ready
                                 source: "image://theme/icon-m-music"
+                                highlighted: recItem.highlighted
                                 width: Theme.iconSizeMedium
                                 height: Theme.iconSizeMedium
                             }
@@ -183,7 +212,7 @@ Page {
                             width: parent.width
                             text: modelData.name || ""
                             font.pixelSize: Theme.fontSizeExtraSmall
-                            color: parent.parent.highlighted ? Theme.highlightColor : Theme.primaryColor
+                            color: recItem.highlighted ? Theme.highlightColor : Theme.primaryColor
                             truncationMode: TruncationMode.Fade
                         }
                         Label {
@@ -245,6 +274,7 @@ Page {
                         clip: true
 
                         delegate: BackgroundItem {
+                            id: discoItem
                             width: Theme.itemSizeExtraLarge * 1.15
                             height: ListView.view.height
                             onClicked: page.openOrPlayItem(modelData)
@@ -269,10 +299,11 @@ Page {
                                         fillMode: Image.PreserveAspectCrop
                                         asynchronous: true
                                     }
-                                    Image {
+                                    Icon {
                                         anchors.centerIn: parent
                                         visible: discoImg.status !== Image.Ready
                                         source: "image://theme/icon-m-music"
+                                        highlighted: discoItem.highlighted
                                         width: Theme.iconSizeMedium
                                         height: Theme.iconSizeMedium
                                     }
@@ -282,7 +313,7 @@ Page {
                                     width: parent.width
                                     text: modelData.name || ""
                                     font.pixelSize: Theme.fontSizeExtraSmall
-                                    color: parent.parent.highlighted ? Theme.highlightColor : Theme.primaryColor
+                                    color: discoItem.highlighted ? Theme.highlightColor : Theme.primaryColor
                                     truncationMode: TruncationMode.Fade
                                 }
                                 Label {
@@ -304,52 +335,61 @@ Page {
                 text: qsTr("Library")
             }
 
-            Repeater {
-                model: page.libraryCategories
-                delegate: BackgroundItem {
-                    width: column.width
-                    height: Theme.itemSizeSmall
+            Grid {
+                width: column.width
+                columns: Screen.sizeCategory >= Screen.Large ? 2 : 1
 
-                    onClicked: {
-                        pageStack.push(Qt.resolvedUrl("LibraryListPage.qml"), {
-                            mediaType: modelData.mediaType,
-                            pageTitle: modelData.title
-                        })
-                    }
+                Repeater {
+                    model: page.libraryCategories
+                    delegate: BackgroundItem {
+                        id: catItem
+                        width: column.width / (Screen.sizeCategory >= Screen.Large ? 2 : 1)
+                        height: Theme.itemSizeSmall
 
-                    Row {
-                        anchors {
-                            fill: parent
-                            leftMargin: Theme.horizontalPageMargin
-                            rightMargin: Theme.horizontalPageMargin
-                        }
-                        spacing: Theme.paddingMedium
-
-                        Image {
-                            anchors.verticalCenter: parent.verticalCenter
-                            source: modelData.icon
-                            width: Theme.iconSizeMedium
-                            height: Theme.iconSizeMedium
+                        onClicked: {
+                            pageStack.push(Qt.resolvedUrl("LibraryListPage.qml"), {
+                                mediaType: modelData.mediaType,
+                                pageTitle: modelData.title
+                            })
                         }
 
-                        Label {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width - Theme.iconSizeMedium - Theme.iconSizeSmall - 2 * Theme.paddingMedium
-                            text: modelData.title
-                            color: parent.parent.highlighted ? Theme.highlightColor : Theme.primaryColor
-                        }
+                        Row {
+                            anchors {
+                                fill: parent
+                                leftMargin: Theme.horizontalPageMargin
+                                rightMargin: Theme.horizontalPageMargin
+                            }
+                            spacing: Theme.paddingMedium
 
-                        Image {
-                            anchors.verticalCenter: parent.verticalCenter
-                            source: "image://theme/icon-m-right"
-                            width: Theme.iconSizeSmall
-                            height: Theme.iconSizeSmall
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                source: modelData.icon
+                                highlighted: catItem.highlighted
+                                width: Theme.iconSizeMedium
+                                height: Theme.iconSizeMedium
+                            }
+
+                            Label {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - Theme.iconSizeMedium - Theme.iconSizeSmall - 2 * Theme.paddingMedium
+                                text: modelData.title
+                                color: catItem.highlighted ? Theme.highlightColor : Theme.primaryColor
+                            }
+
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                source: "image://theme/icon-m-right"
+                                highlighted: catItem.highlighted
+                                width: Theme.iconSizeSmall
+                                height: Theme.iconSizeSmall
+                            }
                         }
                     }
                 }
             }
 
             BackgroundItem {
+                id: browseItem
                 width: column.width
                 height: Theme.itemSizeSmall
                 onClicked: pageStack.push(Qt.resolvedUrl("BrowsePage.qml"), {
@@ -365,9 +405,10 @@ Page {
                     }
                     spacing: Theme.paddingMedium
 
-                    Image {
+                    Icon {
                         anchors.verticalCenter: parent.verticalCenter
                         source: "image://theme/icon-m-folder"
+                        highlighted: browseItem.highlighted
                         width: Theme.iconSizeMedium
                         height: Theme.iconSizeMedium
                     }
@@ -376,12 +417,13 @@ Page {
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - Theme.iconSizeMedium - Theme.iconSizeSmall - 2 * Theme.paddingMedium
                         text: qsTr("Browse Folders & Providers")
-                        color: parent.parent.highlighted ? Theme.highlightColor : Theme.primaryColor
+                        color: browseItem.highlighted ? Theme.highlightColor : Theme.primaryColor
                     }
 
-                    Image {
+                    Icon {
                         anchors.verticalCenter: parent.verticalCenter
                         source: "image://theme/icon-m-right"
+                        highlighted: browseItem.highlighted
                         width: Theme.iconSizeSmall
                         height: Theme.iconSizeSmall
                     }
