@@ -1,5 +1,6 @@
 #include <QtTest/QtTest>
 
+#include "app/SettingsStore.h"
 #include "ma/BrowseModel.h"
 #include "ma/HomeModel.h"
 #include "ma/LibraryListModel.h"
@@ -352,6 +353,111 @@ private slots:
             QJsonObject{{QStringLiteral("event"), QStringLiteral("player_updated")},
                         {QStringLiteral("data"), pA}}).toJson(QJsonDocument::Compact)));
         QCOMPARE(mediaSpy.count(), 0);
+    }
+
+    void startupSelectsLocalPlayerWhenLocalPlaybackEnabled()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        QCoreApplication::setOrganizationName(QStringLiteral("harbour-music-assistant-test"));
+        QCoreApplication::setApplicationName(QStringLiteral("harbour-music-assistant-test"));
+
+        ma::SettingsStore settings;
+        settings.setSendspinEnabled(true);
+        settings.setLastPlayerId(QStringLiteral("living_room"));
+        const QString localId = settings.clientId();
+
+        MockMaTransport transport;
+        ma::MaClient client(&transport);
+        ma::PlayerListModel players(&client, &settings);
+
+        client.connectAndAuthenticate(QUrl(QStringLiteral("http://localhost:8095")),
+                                      QStringLiteral("tok"));
+        QString playersMsgId;
+        for (const QJsonObject &cmd : transport.sentCommands) {
+            if (cmd.value(QStringLiteral("command")).toString() == QLatin1String("players/all")) {
+                playersMsgId = cmd.value(QStringLiteral("message_id")).toString();
+            }
+        }
+        QVERIFY(!playersMsgId.isEmpty());
+
+        // Case 1: Initial players/all arrives before Sendspin connects (local player unavailable).
+        // A provisional fallback is picked, then switches to local player when it becomes available.
+        QJsonObject livingRoom{
+            {QStringLiteral("player_id"), QStringLiteral("living_room")},
+            {QStringLiteral("display_name"), QStringLiteral("Living Room")},
+            {QStringLiteral("available"), true},
+            {QStringLiteral("powered"), true},
+            {QStringLiteral("playback_state"), QStringLiteral("playing")}
+        };
+        QJsonObject localUnavailable{
+            {QStringLiteral("player_id"), localId},
+            {QStringLiteral("display_name"), QStringLiteral("Sailfish OS")},
+            {QStringLiteral("available"), false},
+            {QStringLiteral("powered"), true}
+        };
+        transport.respond(playersMsgId, QJsonArray{livingRoom, localUnavailable});
+        QCOMPARE(players.activePlayerId(), QStringLiteral("living_room"));
+
+        QSignalSpy activeSpy(&players, &ma::PlayerListModel::activePlayerChanged);
+        QJsonObject localAvailable = localUnavailable;
+        localAvailable.insert(QStringLiteral("available"), true);
+        emit transport.textMessageReceived(QString::fromUtf8(QJsonDocument(
+            QJsonObject{{QStringLiteral("event"), QStringLiteral("player_updated")},
+                        {QStringLiteral("data"), localAvailable}}).toJson(QJsonDocument::Compact)));
+
+        QCOMPARE(players.activePlayerId(), localId);
+        QVERIFY(activeSpy.count() >= 1);
+
+        // User manually selects a remote player; subsequent updates/reconnects must keep it.
+        players.selectPlayer(QStringLiteral("living_room"));
+        QCOMPARE(players.activePlayerId(), QStringLiteral("living_room"));
+        emit transport.textMessageReceived(QString::fromUtf8(QJsonDocument(
+            QJsonObject{{QStringLiteral("event"), QStringLiteral("player_updated")},
+                        {QStringLiteral("data"), localAvailable}}).toJson(QJsonDocument::Compact)));
+        QCOMPARE(players.activePlayerId(), QStringLiteral("living_room"));
+
+        // Case 2: After clear() (logout/re-login), local player is immediately available in players/all
+        // and overrides lastPlayerId ("living_room") and playing remote player.
+        players.clear();
+        QCOMPARE(players.activePlayerId(), QString());
+        players.refresh();
+        const QString playersMsgId2 = [&]() {
+            for (int i = transport.sentCommands.size() - 1; i >= 0; --i) {
+                const QJsonObject &cmd = transport.sentCommands.at(i);
+                if (cmd.value(QStringLiteral("command")).toString() == QLatin1String("players/all")) {
+                    return cmd.value(QStringLiteral("message_id")).toString();
+                }
+            }
+            return QString();
+        }();
+        QVERIFY(!playersMsgId2.isEmpty());
+        transport.respond(playersMsgId2, QJsonArray{livingRoom, localAvailable});
+        QCOMPARE(players.activePlayerId(), localId);
+
+        // Case 3: When local playback is disabled in settings, startup falls back to lastPlayerId
+        // and enabling it mid-session does not hijack the active player.
+        players.clear();
+        settings.setSendspinEnabled(false);
+        settings.setLastPlayerId(QStringLiteral("living_room"));
+        players.refresh();
+        const QString playersMsgId3 = [&]() {
+            for (int i = transport.sentCommands.size() - 1; i >= 0; --i) {
+                const QJsonObject &cmd = transport.sentCommands.at(i);
+                if (cmd.value(QStringLiteral("command")).toString() == QLatin1String("players/all")) {
+                    return cmd.value(QStringLiteral("message_id")).toString();
+                }
+            }
+            return QString();
+        }();
+        QVERIFY(!playersMsgId3.isEmpty());
+        transport.respond(playersMsgId3, QJsonArray{livingRoom, localAvailable});
+        QCOMPARE(players.activePlayerId(), QStringLiteral("living_room"));
+
+        settings.setSendspinEnabled(true);
+        emit transport.textMessageReceived(QString::fromUtf8(QJsonDocument(
+            QJsonObject{{QStringLiteral("event"), QStringLiteral("player_updated")},
+                        {QStringLiteral("data"), localAvailable}}).toJson(QJsonDocument::Compact)));
+        QCOMPARE(players.activePlayerId(), QStringLiteral("living_room"));
     }
 };
 

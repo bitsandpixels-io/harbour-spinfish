@@ -106,6 +106,21 @@ public:
 
     QString resolveQueueIdForPlayer(const QString &playerId) const;
     QString resolveLeaderPlayerId(const QString &playerId) const;
+    QString localPlayerId() const;
+    bool hasPlayer(const QString &playerId) const;
+    bool hasMediaForPlayer(const QString &playerId) const;
+    QString playbackStateForPlayer(const QString &playerId) const;
+    QString titleForPlayer(const QString &playerId) const;
+    QString artistForPlayer(const QString &playerId) const;
+    QString albumForPlayer(const QString &playerId) const;
+    QString artworkKeyForPlayer(const QString &playerId) const;
+    double durationForPlayer(const QString &playerId) const;
+    double elapsedTimeForPlayer(const QString &playerId) const;
+    bool shuffleForPlayer(const QString &playerId) const;
+    QString repeatModeForPlayer(const QString &playerId) const;
+    int volumeForPlayer(const QString &playerId) const;
+    bool mutedForPlayer(const QString &playerId) const;
+    QString itemUriForPlayer(const QString &playerId) const;
     Q_INVOKABLE QVariantMap playerDetails(const QString &playerId) const;
     Q_INVOKABLE QVariantList availableGroupCandidates(const QString &targetPlayerId) const;
 
@@ -141,6 +156,7 @@ signals:
     void activeMediaChanged();
     void activeProgressChanged();
     void activeQueueIdChanged(const QString &queueId);
+    void playerStateUpdated();
     void commandError(const QString &error);
 
 private slots:
@@ -154,10 +170,12 @@ private slots:
 private:
     int findPlayerIndex(const QString &playerId) const;
     const PlayerInfo *findPlayer(const QString &playerId) const;
+    const QueueInfo *queueForPlayer(const QString &playerId) const;
     const QueueInfo *activeQueue() const;
     const PlayerInfo *activePlayer() const;
     void ensureActiveSelection();
-    void updateElapsedBase(const QString &queueOrPlayerId, double elapsedSec, const QString &state);
+    void updateElapsedTracking(const QString &key, double elapsedSec, const QString &state);
+    void updateTickTimerState();
     void emitActiveStateChanges(const QString &previousQueueId);
     void sendSimpleQueueCmd(const QString &cmd, const QString &playerId);
     void sendSimplePlayerCmd(const QString &cmd, const QString &playerId);
@@ -168,8 +186,15 @@ private:
     QHash<QString, QueueInfo> m_queues;
     QString m_activePlayerId;
     QString m_lastEmittedQueueId;
+    bool m_startupLocalPending = true;
+    bool m_userSelectedPlayer = false;
 
-    double m_elapsedBaseSec = 0.0;
+    struct ElapsedEntry {
+        double baseSec = 0.0;
+        qint64 updatedMonoMs = 0;
+        bool playing = false;
+    };
+    QHash<QString, ElapsedEntry> m_elapsedByKey;
     QElapsedTimer m_elapsedClock;
     QTimer m_tickTimer;
     quint64 m_refreshGeneration = 0;

@@ -168,27 +168,17 @@ QString PlayerListModel::activePlayerName() const
 
 bool PlayerListModel::hasActivePlayer() const
 {
-    return activePlayer() != nullptr;
+    return hasPlayer(m_activePlayerId);
 }
 
 bool PlayerListModel::hasActiveMedia() const
 {
-    const QueueInfo *q = activeQueue();
-    if (q && (!q->currentItem.name.isEmpty() || q->items > 0)) {
-        return true;
-    }
-    const PlayerInfo *p = activePlayer();
-    return p && !p->currentMedia.title.isEmpty();
+    return hasMediaForPlayer(m_activePlayerId);
 }
 
 QString PlayerListModel::activePlaybackState() const
 {
-    const QueueInfo *q = activeQueue();
-    if (q && !q->state.isEmpty()) {
-        return q->state;
-    }
-    const PlayerInfo *p = activePlayer();
-    return p ? p->playbackState : QStringLiteral("idle");
+    return playbackStateForPlayer(m_activePlayerId);
 }
 
 bool PlayerListModel::activeIsPlaying() const
@@ -198,89 +188,52 @@ bool PlayerListModel::activeIsPlaying() const
 
 QString PlayerListModel::activeTitle() const
 {
-    const QueueInfo *q = activeQueue();
-    if (q && !q->currentItem.name.isEmpty()) {
-        return q->currentItem.name;
-    }
-    const PlayerInfo *p = activePlayer();
-    return p ? p->currentMedia.title : QString();
+    return titleForPlayer(m_activePlayerId);
 }
 
 QString PlayerListModel::activeArtist() const
 {
-    const QueueInfo *q = activeQueue();
-    if (q && !q->currentItem.artist.isEmpty()) {
-        return q->currentItem.artist;
-    }
-    const PlayerInfo *p = activePlayer();
-    return p ? p->currentMedia.artist : QString();
+    return artistForPlayer(m_activePlayerId);
 }
 
 QString PlayerListModel::activeAlbum() const
 {
-    const QueueInfo *q = activeQueue();
-    if (q && !q->currentItem.album.isEmpty()) {
-        return q->currentItem.album;
-    }
-    const PlayerInfo *p = activePlayer();
-    return p ? p->currentMedia.album : QString();
+    return albumForPlayer(m_activePlayerId);
 }
 
 QString PlayerListModel::activeArtworkKey() const
 {
-    const QueueInfo *q = activeQueue();
-    if (q && !q->currentItem.imageUrl.isEmpty()) {
-        return q->currentItem.imageUrl;
-    }
-    const PlayerInfo *p = activePlayer();
-    return p ? p->currentMedia.imageUrl : QString();
+    return artworkKeyForPlayer(m_activePlayerId);
 }
 
 double PlayerListModel::activeDuration() const
 {
-    const QueueInfo *q = activeQueue();
-    if (q && q->currentItem.duration > 0.0) {
-        return q->currentItem.duration;
-    }
-    const PlayerInfo *p = activePlayer();
-    return p ? p->currentMedia.duration : 0.0;
+    return durationForPlayer(m_activePlayerId);
 }
 
 double PlayerListModel::activeElapsedTime() const
 {
-    double elapsed = m_elapsedBaseSec;
-    if (activeIsPlaying()) {
-        elapsed += static_cast<double>(m_elapsedClock.elapsed()) / 1000.0;
-    }
-    const double dur = activeDuration();
-    if (dur > 0.0 && elapsed > dur) {
-        elapsed = dur;
-    }
-    return qMax(0.0, elapsed);
+    return elapsedTimeForPlayer(m_activePlayerId);
 }
 
 bool PlayerListModel::activeShuffle() const
 {
-    const QueueInfo *q = activeQueue();
-    return q ? q->shuffleEnabled : false;
+    return shuffleForPlayer(m_activePlayerId);
 }
 
 QString PlayerListModel::activeRepeatMode() const
 {
-    const QueueInfo *q = activeQueue();
-    return q ? q->repeatMode : QStringLiteral("off");
+    return repeatModeForPlayer(m_activePlayerId);
 }
 
 int PlayerListModel::activeVolume() const
 {
-    const PlayerInfo *p = activePlayer();
-    return p ? p->volumeLevel : 0;
+    return volumeForPlayer(m_activePlayerId);
 }
 
 bool PlayerListModel::activeMuted() const
 {
-    const PlayerInfo *p = activePlayer();
-    return p ? p->volumeMuted : false;
+    return mutedForPlayer(m_activePlayerId);
 }
 
 QString PlayerListModel::activeAudioBadge() const
@@ -291,11 +244,156 @@ QString PlayerListModel::activeAudioBadge() const
 
 QString PlayerListModel::activeItemUri() const
 {
-    const QueueInfo *q = activeQueue();
+    return itemUriForPlayer(m_activePlayerId);
+}
+
+QString PlayerListModel::localPlayerId() const
+{
+    if (!m_settings || !m_settings->sendspinEnabled()) {
+        return QString();
+    }
+    const QString cid = m_settings->clientId();
+    if (cid.isEmpty()) {
+        return QString();
+    }
+    for (const PlayerInfo &p : m_players) {
+        if (p.playerId.compare(cid, Qt::CaseInsensitive) == 0) {
+            return p.playerId;
+        }
+    }
+    return QString();
+}
+
+bool PlayerListModel::hasPlayer(const QString &playerId) const
+{
+    return !playerId.isEmpty() && findPlayer(playerId) != nullptr;
+}
+
+bool PlayerListModel::hasMediaForPlayer(const QString &playerId) const
+{
+    const QueueInfo *q = queueForPlayer(playerId);
+    if (q && (!q->currentItem.name.isEmpty() || q->items > 0)) {
+        return true;
+    }
+    const PlayerInfo *p = findPlayer(playerId);
+    return p && !p->currentMedia.title.isEmpty();
+}
+
+QString PlayerListModel::playbackStateForPlayer(const QString &playerId) const
+{
+    const QueueInfo *q = queueForPlayer(playerId);
+    if (q && !q->state.isEmpty()) {
+        return q->state;
+    }
+    const PlayerInfo *p = findPlayer(playerId);
+    return p ? p->playbackState : QStringLiteral("idle");
+}
+
+QString PlayerListModel::titleForPlayer(const QString &playerId) const
+{
+    const QueueInfo *q = queueForPlayer(playerId);
+    if (q && !q->currentItem.name.isEmpty()) {
+        return q->currentItem.name;
+    }
+    const PlayerInfo *p = findPlayer(playerId);
+    return p ? p->currentMedia.title : QString();
+}
+
+QString PlayerListModel::artistForPlayer(const QString &playerId) const
+{
+    const QueueInfo *q = queueForPlayer(playerId);
+    if (q && !q->currentItem.artist.isEmpty()) {
+        return q->currentItem.artist;
+    }
+    const PlayerInfo *p = findPlayer(playerId);
+    return p ? p->currentMedia.artist : QString();
+}
+
+QString PlayerListModel::albumForPlayer(const QString &playerId) const
+{
+    const QueueInfo *q = queueForPlayer(playerId);
+    if (q && !q->currentItem.album.isEmpty()) {
+        return q->currentItem.album;
+    }
+    const PlayerInfo *p = findPlayer(playerId);
+    return p ? p->currentMedia.album : QString();
+}
+
+QString PlayerListModel::artworkKeyForPlayer(const QString &playerId) const
+{
+    const QueueInfo *q = queueForPlayer(playerId);
+    if (q && !q->currentItem.imageUrl.isEmpty()) {
+        return q->currentItem.imageUrl;
+    }
+    const PlayerInfo *p = findPlayer(playerId);
+    return p ? p->currentMedia.imageUrl : QString();
+}
+
+double PlayerListModel::durationForPlayer(const QString &playerId) const
+{
+    const QueueInfo *q = queueForPlayer(playerId);
+    if (q && q->currentItem.duration > 0.0) {
+        return q->currentItem.duration;
+    }
+    const PlayerInfo *p = findPlayer(playerId);
+    return p ? p->currentMedia.duration : 0.0;
+}
+
+double PlayerListModel::elapsedTimeForPlayer(const QString &playerId) const
+{
+    const QString qid = resolveQueueIdForPlayer(playerId);
+    const QString key = !qid.isEmpty() ? qid : playerId;
+    double elapsed = 0.0;
+    const auto it = m_elapsedByKey.constFind(key);
+    if (it != m_elapsedByKey.cend()) {
+        elapsed = it->baseSec;
+        if (it->playing) {
+            const qint64 deltaMs = qMax<qint64>(0, m_elapsedClock.elapsed() - it->updatedMonoMs);
+            elapsed += static_cast<double>(deltaMs) / 1000.0;
+        }
+    } else {
+        const QueueInfo *q = queueForPlayer(playerId);
+        const PlayerInfo *p = findPlayer(playerId);
+        elapsed = q ? q->elapsedTime : (p ? p->elapsedTime : 0.0);
+    }
+    const double dur = durationForPlayer(playerId);
+    if (dur > 0.0 && elapsed > dur) {
+        elapsed = dur;
+    }
+    return qMax(0.0, elapsed);
+}
+
+bool PlayerListModel::shuffleForPlayer(const QString &playerId) const
+{
+    const QueueInfo *q = queueForPlayer(playerId);
+    return q ? q->shuffleEnabled : false;
+}
+
+QString PlayerListModel::repeatModeForPlayer(const QString &playerId) const
+{
+    const QueueInfo *q = queueForPlayer(playerId);
+    return q ? q->repeatMode : QStringLiteral("off");
+}
+
+int PlayerListModel::volumeForPlayer(const QString &playerId) const
+{
+    const PlayerInfo *p = findPlayer(playerId);
+    return p ? p->volumeLevel : 0;
+}
+
+bool PlayerListModel::mutedForPlayer(const QString &playerId) const
+{
+    const PlayerInfo *p = findPlayer(playerId);
+    return p ? p->volumeMuted : false;
+}
+
+QString PlayerListModel::itemUriForPlayer(const QString &playerId) const
+{
+    const QueueInfo *q = queueForPlayer(playerId);
     if (q && !q->currentItem.uri.isEmpty()) {
         return q->currentItem.uri;
     }
-    const PlayerInfo *p = activePlayer();
+    const PlayerInfo *p = findPlayer(playerId);
     return p ? p->currentMedia.uri : QString();
 }
 
@@ -465,7 +563,9 @@ void PlayerListModel::refresh()
         guard->m_players.reserve(arr.size());
         for (const QJsonValue &v : arr) {
             if (v.isObject()) {
-                guard->m_players.append(MaJson::parsePlayerInfo(v.toObject()));
+                const PlayerInfo pi = MaJson::parsePlayerInfo(v.toObject());
+                guard->updateElapsedTracking(pi.playerId, pi.elapsedTime, pi.playbackState);
+                guard->m_players.append(pi);
             }
         }
         std::sort(guard->m_players.begin(), guard->m_players.end(), playerSortLess);
@@ -495,6 +595,7 @@ void PlayerListModel::refresh()
                 const QueueInfo q = MaJson::parseQueueInfo(v.toObject());
                 if (!q.queueId.isEmpty()) {
                     guard->m_queues.insert(q.queueId, q);
+                    guard->updateElapsedTracking(q.queueId, q.elapsedTime, q.state);
                 }
             }
         }
@@ -513,14 +614,25 @@ void PlayerListModel::clear()
     m_players.clear();
     endResetModel();
     m_queues.clear();
+    m_elapsedByKey.clear();
     m_activePlayerId.clear();
+    m_startupLocalPending = true;
+    m_userSelectedPlayer = false;
     m_tickTimer.stop();
     emitActiveStateChanges(prevQueue);
 }
 
 void PlayerListModel::selectPlayer(const QString &playerId)
 {
-    if (playerId.isEmpty() || playerId == m_activePlayerId || !findPlayer(playerId)) {
+    if (playerId.isEmpty() || !findPlayer(playerId)) {
+        return;
+    }
+    m_userSelectedPlayer = true;
+    m_startupLocalPending = false;
+    if (playerId == m_activePlayerId) {
+        if (m_settings) {
+            m_settings->setLastPlayerId(playerId);
+        }
         return;
     }
     const QString prevQueue = activeQueueId();
@@ -890,6 +1002,7 @@ void PlayerListModel::onPlayerUpdated(const QJsonObject &obj)
     if (p.playerId.isEmpty()) {
         return;
     }
+    updateElapsedTracking(p.playerId, p.elapsedTime, p.playbackState);
     const QString prevQueue = activeQueueId();
     const int idx = findPlayerIndex(p.playerId);
     if (idx >= 0) {
@@ -928,7 +1041,11 @@ void PlayerListModel::onPlayerUpdated(const QJsonObject &obj)
         m_players.insert(insertPos, p);
         endInsertRows();
     }
+    const QString prevActiveId = m_activePlayerId;
     ensureActiveSelection();
+    if (m_activePlayerId != prevActiveId && !m_players.isEmpty()) {
+        emit dataChanged(index(0), index(m_players.size() - 1), {IsActiveSelectionRole});
+    }
     emitActiveStateChanges(prevQueue);
 }
 
@@ -939,6 +1056,7 @@ void PlayerListModel::onPlayerRemoved(const QString &playerId)
         return;
     }
     const QString prevQueue = activeQueueId();
+    const QString prevActiveId = m_activePlayerId;
     beginRemoveRows(QModelIndex(), idx, idx);
     m_players.removeAt(idx);
     endRemoveRows();
@@ -946,6 +1064,9 @@ void PlayerListModel::onPlayerRemoved(const QString &playerId)
     if (m_activePlayerId == playerId) {
         m_activePlayerId.clear();
         ensureActiveSelection();
+    }
+    if (m_activePlayerId != prevActiveId && !m_players.isEmpty()) {
+        emit dataChanged(index(0), index(m_players.size() - 1), {IsActiveSelectionRole});
     }
     emitActiveStateChanges(prevQueue);
 }
@@ -963,6 +1084,7 @@ void PlayerListModel::onQueueUpdated(const QJsonObject &obj)
     }
     const QString prevQueue = activeQueueId();
     m_queues.insert(q.queueId, q);
+    updateElapsedTracking(q.queueId, q.elapsedTime, q.state);
 
     for (int i = 0; i < m_players.size(); ++i) {
         if (resolveQueueIdForPlayer(m_players.at(i).playerId) == q.queueId) {
@@ -975,6 +1097,7 @@ void PlayerListModel::onQueueUpdated(const QJsonObject &obj)
 void PlayerListModel::onElapsedTick()
 {
     emit activeProgressChanged();
+    emit playerStateUpdated();
 }
 
 int PlayerListModel::findPlayerIndex(const QString &playerId) const
@@ -993,14 +1116,19 @@ const PlayerInfo *PlayerListModel::findPlayer(const QString &playerId) const
     return idx >= 0 ? &m_players.at(idx) : nullptr;
 }
 
-const QueueInfo *PlayerListModel::activeQueue() const
+const QueueInfo *PlayerListModel::queueForPlayer(const QString &playerId) const
 {
-    const QString qid = activeQueueId();
+    const QString qid = resolveQueueIdForPlayer(playerId);
     if (qid.isEmpty()) {
         return nullptr;
     }
     auto it = m_queues.constFind(qid);
     return it != m_queues.cend() ? &(*it) : nullptr;
+}
+
+const QueueInfo *PlayerListModel::activeQueue() const
+{
+    return queueForPlayer(m_activePlayerId);
 }
 
 const PlayerInfo *PlayerListModel::activePlayer() const
@@ -1010,10 +1138,28 @@ const PlayerInfo *PlayerListModel::activePlayer() const
 
 void PlayerListModel::ensureActiveSelection()
 {
-    if (!m_activePlayerId.isEmpty() && findPlayer(m_activePlayerId)) {
+    if (m_players.isEmpty()) {
         return;
     }
-    if (m_players.isEmpty()) {
+
+    // Prefer the local Sendspin player on startup when local playback is enabled,
+    // even if a provisional fallback was chosen before Sendspin finished connecting.
+    const bool localEnabled = (m_settings && m_settings->sendspinEnabled());
+    if (!localEnabled) {
+        m_startupLocalPending = false;
+    } else if (m_startupLocalPending && !m_userSelectedPlayer) {
+        const QString localId = localPlayerId();
+        if (!localId.isEmpty()) {
+            const PlayerInfo *lp = findPlayer(localId);
+            if (lp && lp->available) {
+                m_activePlayerId = localId;
+                m_startupLocalPending = false;
+                return;
+            }
+        }
+    }
+
+    if (!m_activePlayerId.isEmpty() && findPlayer(m_activePlayerId)) {
         return;
     }
     if (m_settings) {
@@ -1029,6 +1175,14 @@ void PlayerListModel::ensureActiveSelection()
             return;
         }
     }
+    const QString localId = localPlayerId();
+    if (!localId.isEmpty()) {
+        const PlayerInfo *lp = findPlayer(localId);
+        if (lp && lp->available) {
+            m_activePlayerId = localId;
+            return;
+        }
+    }
     for (const PlayerInfo &p : m_players) {
         if (p.available && p.powered) {
             m_activePlayerId = p.playerId;
@@ -1038,14 +1192,28 @@ void PlayerListModel::ensureActiveSelection()
     m_activePlayerId = m_players.first().playerId;
 }
 
-void PlayerListModel::updateElapsedBase(const QString &queueOrPlayerId,
-                                        double elapsedSec,
-                                        const QString &state)
+void PlayerListModel::updateElapsedTracking(const QString &key,
+                                            double elapsedSec,
+                                            const QString &state)
 {
-    Q_UNUSED(queueOrPlayerId)
-    m_elapsedBaseSec = elapsedSec;
-    m_elapsedClock.restart();
-    if (state == QLatin1String("playing")) {
+    if (key.isEmpty()) {
+        return;
+    }
+    ElapsedEntry entry;
+    entry.baseSec = elapsedSec;
+    entry.updatedMonoMs = m_elapsedClock.elapsed();
+    entry.playing = (state == QLatin1String("playing"));
+    m_elapsedByKey.insert(key, entry);
+    updateTickTimerState();
+}
+
+void PlayerListModel::updateTickTimerState()
+{
+    const bool activePlaying = activeIsPlaying();
+    const QString localId = localPlayerId();
+    const bool localPlaying = !localId.isEmpty()
+                              && playbackStateForPlayer(localId) == QLatin1String("playing");
+    if (activePlaying || localPlaying) {
         if (!m_tickTimer.isActive()) {
             m_tickTimer.start();
         }
@@ -1058,8 +1226,14 @@ void PlayerListModel::emitActiveStateChanges(const QString &previousQueueId)
 {
     const QueueInfo *q = activeQueue();
     const PlayerInfo *p = activePlayer();
-    const double baseElapsed = q ? q->elapsedTime : (p ? p->elapsedTime : 0.0);
-    updateElapsedBase(activeQueueId(), baseElapsed, activePlaybackState());
+    const QString activeQid = activeQueueId();
+    const QString activeKey = !activeQid.isEmpty() ? activeQid : m_activePlayerId;
+    if (!activeKey.isEmpty() && !m_elapsedByKey.contains(activeKey)) {
+        const double baseElapsed = q ? q->elapsedTime : (p ? p->elapsedTime : 0.0);
+        updateElapsedTracking(activeKey, baseElapsed, activePlaybackState());
+    } else {
+        updateTickTimerState();
+    }
 
     ActiveStateSnapshot next;
     next.playerId = activePlayerId();
@@ -1127,6 +1301,7 @@ void PlayerListModel::emitActiveStateChanges(const QString &previousQueueId)
         m_lastEmittedQueueId = curQueue;
         emit activeQueueIdChanged(curQueue);
     }
+    emit playerStateUpdated();
 }
 
 void PlayerListModel::sendSimpleQueueCmd(const QString &cmd, const QString &playerId)
