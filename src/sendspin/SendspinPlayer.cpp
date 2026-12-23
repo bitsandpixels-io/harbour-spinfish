@@ -259,7 +259,7 @@ void SendspinPlayer::setEnabled(bool enabled)
         reconnect();
     } else {
         m_shouldBeConnected = false;
-        disconnectSession();
+        stopTransport(false);
     }
 }
 
@@ -306,12 +306,25 @@ void SendspinPlayer::setServerEndpoint(const QUrl &maBaseUrl, const QString &aut
     m_maBaseUrl = maBaseUrl;
     m_authToken = authToken;
     m_shouldBeConnected = m_enabled && m_maBaseUrl.isValid();
-    if (m_shouldBeConnected) {
+    if (!m_shouldBeConnected) {
+        return;
+    }
+    if (m_secrets && m_directPubLoaded && m_localPublicKeyBase64.isEmpty()) {
+        if (!m_generatingUnifiedKey && generateAndSaveDirectKeysInternal(false, true)) {
+            return;
+        }
+    }
+    if (!m_generatingUnifiedKey) {
         reconnect();
     }
 }
 
 void SendspinPlayer::disconnectSession()
+{
+    stopTransport(true);
+}
+
+void SendspinPlayer::stopTransport(bool clearEndpoint)
 {
     ++m_connectGeneration;
     m_shouldBeConnected = false;
@@ -319,9 +332,11 @@ void SendspinPlayer::disconnectSession()
     m_clockTimer.stop();
     m_stateTimer.stop();
     handleStreamEnd();
-    m_maBaseUrl = QUrl();
-    m_authToken.fill(QChar(0));
-    m_authToken.clear();
+    if (clearEndpoint) {
+        m_maBaseUrl = QUrl();
+        m_authToken.fill(QChar(0));
+        m_authToken.clear();
+    }
     m_wsTransport->disconnectFromEndpoint();
     if (m_webrtcTransport) {
         m_webrtcTransport->disconnectFromEndpoint();
@@ -388,7 +403,7 @@ void SendspinPlayer::reconnect()
         return;
     }
     const quint64 connGen = ++m_connectGeneration;
-    const bool directMode = m_settings && m_settings->sendspinMode() == QLatin1String("direct");
+    const bool directMode = effectiveDirectMode();
     setStatusText(directMode ? tr("Connecting direct Sendspin...")
                              : tr("Connecting Sendspin proxy..."));
     if (directMode) {
@@ -501,6 +516,7 @@ void SendspinPlayer::loadDirectCredentialsAndConnect(const QUrl &url, quint64 co
 void SendspinPlayer::refreshDirectKeySummary()
 {
     if (!m_secrets) {
+        m_directPubLoaded = true;
         return;
     }
     QPointer<SendspinPlayer> guard(this);
@@ -509,12 +525,26 @@ void SendspinPlayer::refreshDirectKeySummary()
         if (!guard) {
             return;
         }
-        const QString b64 = (found && pub.size() == NoiseSession::kKeySize)
+        guard->m_directPubLoaded = true;
+        const bool validKey = found && pub.size() == NoiseSession::kKeySize;
+        const QString b64 = validKey
                                 ? QString::fromLatin1(pub.toBase64())
                                 : QString();
+        if (validKey && guard->m_settings) {
+            const QString unifiedCid = clientIdFromPublicKey(pub);
+            if (!unifiedCid.isEmpty() && guard->m_settings->clientId() != unifiedCid) {
+                guard->m_settings->setClientId(unifiedCid);
+                if (guard->m_shouldBeConnected && guard->m_connected) {
+                    guard->reconnect();
+                }
+            }
+        }
         if (guard->m_localPublicKeyBase64 != b64) {
             guard->m_localPublicKeyBase64 = b64;
             emit guard->directKeysChanged();
+        }
+        if (!validKey && guard->m_shouldBeConnected && !guard->m_generatingUnifiedKey) {
+            guard->generateAndSaveDirectKeysInternal(false, true);
         }
     });
     m_secrets->loadSecret(QString::fromLatin1(SecretStore::kKeySendspinRemotePub),
@@ -561,10 +591,17 @@ void SendspinPlayer::sendControllerCommand(const QString &command)
 
 bool SendspinPlayer::generateAndSaveDirectKeys()
 {
+    return generateAndSaveDirectKeysInternal(true, false);
+}
+
+bool SendspinPlayer::generateAndSaveDirectKeysInternal(bool emitUiFeedback, bool reconnectAfterSave)
+{
     QByteArray priv;
     QByteArray pub;
     if (!NoiseSession::generateStaticKeyPair(priv, pub)) {
-        emit directKeysSaved(false, tr("Failed to generate X25519 keypair"));
+        if (emitUiFeedback) {
+            emit directKeysSaved(false, tr("Failed to generate X25519 keypair"));
+        }
         return false;
     }
 
@@ -572,17 +609,22 @@ bool SendspinPlayer::generateAndSaveDirectKeys()
     if (RAND_bytes(reinterpret_cast<unsigned char *>(psk.data()), psk.size()) != 1) {
         cleanseByteArray(priv);
         cleanseByteArray(psk);
-        emit directKeysSaved(false, tr("Failed to generate random pre-shared key"));
+        if (emitUiFeedback) {
+            emit directKeysSaved(false, tr("Failed to generate random pre-shared key"));
+        }
         return false;
     }
 
     if (!m_secrets) {
         cleanseByteArray(priv);
         cleanseByteArray(psk);
-        emit directKeysSaved(false, tr("Sailfish Secrets store is unavailable"));
+        if (emitUiFeedback) {
+            emit directKeysSaved(false, tr("Sailfish Secrets store is unavailable"));
+        }
         return false;
     }
 
+    m_generatingUnifiedKey = true;
     auto privHold = std::make_shared<QByteArray>(priv);
     auto pskHold = std::make_shared<QByteArray>(psk);
     cleanseByteArray(priv);
@@ -590,7 +632,7 @@ bool SendspinPlayer::generateAndSaveDirectKeys()
 
     QPointer<SendspinPlayer> guard(this);
     m_secrets->storeSecret(QString::fromLatin1(SecretStore::kKeySendspinPriv), *privHold,
-                           [guard, privHold, pub, pskHold](bool ok1, const QString &err1) {
+                           [guard, privHold, pub, pskHold, emitUiFeedback, reconnectAfterSave](bool ok1, const QString &err1) {
         cleanseByteArray(*privHold);
         if (!guard) {
             cleanseByteArray(*pskHold);
@@ -598,36 +640,62 @@ bool SendspinPlayer::generateAndSaveDirectKeys()
         }
         if (!ok1) {
             cleanseByteArray(*pskHold);
-            emit guard->errorOccurred(err1);
-            emit guard->directKeysSaved(false, err1);
+            guard->m_generatingUnifiedKey = false;
+            if (emitUiFeedback) {
+                emit guard->errorOccurred(err1);
+                emit guard->directKeysSaved(false, err1);
+            } else if (reconnectAfterSave && guard->m_shouldBeConnected) {
+                guard->reconnect();
+            }
             return;
         }
         guard->m_secrets->storeSecret(QString::fromLatin1(SecretStore::kKeySendspinPub), pub,
-                                      [guard, pub, pskHold](bool ok2, const QString &err2) {
+                                      [guard, pub, pskHold, emitUiFeedback, reconnectAfterSave](bool ok2, const QString &err2) {
             if (!guard) {
                 cleanseByteArray(*pskHold);
                 return;
             }
             if (!ok2) {
                 cleanseByteArray(*pskHold);
-                emit guard->errorOccurred(err2);
-                emit guard->directKeysSaved(false, err2);
+                guard->m_generatingUnifiedKey = false;
+                if (emitUiFeedback) {
+                    emit guard->errorOccurred(err2);
+                    emit guard->directKeysSaved(false, err2);
+                } else if (reconnectAfterSave && guard->m_shouldBeConnected) {
+                    guard->reconnect();
+                }
                 return;
             }
             guard->m_secrets->storeSecret(QString::fromLatin1(SecretStore::kKeySendspinPsk), *pskHold,
-                                          [guard, pub, pskHold](bool ok3, const QString &err3) {
+                                          [guard, pub, pskHold, emitUiFeedback, reconnectAfterSave](bool ok3, const QString &err3) {
                 cleanseByteArray(*pskHold);
                 if (!guard) {
                     return;
                 }
+                guard->m_generatingUnifiedKey = false;
                 if (!ok3) {
-                    emit guard->errorOccurred(err3);
-                    emit guard->directKeysSaved(false, err3);
+                    if (emitUiFeedback) {
+                        emit guard->errorOccurred(err3);
+                        emit guard->directKeysSaved(false, err3);
+                    } else if (reconnectAfterSave && guard->m_shouldBeConnected) {
+                        guard->reconnect();
+                    }
                     return;
+                }
+                const QString unifiedCid = clientIdFromPublicKey(pub);
+                const bool cidChanged = guard->m_settings && !unifiedCid.isEmpty()
+                                        && guard->m_settings->clientId() != unifiedCid;
+                if (cidChanged) {
+                    guard->m_settings->setClientId(unifiedCid);
                 }
                 guard->m_localPublicKeyBase64 = QString::fromLatin1(pub.toBase64());
                 emit guard->directKeysChanged();
-                emit guard->directKeysSaved(true, QString());
+                if (emitUiFeedback) {
+                    emit guard->directKeysSaved(true, QString());
+                }
+                if ((reconnectAfterSave || cidChanged) && guard->m_shouldBeConnected) {
+                    guard->reconnect();
+                }
             });
         });
     });
@@ -865,6 +933,7 @@ void SendspinPlayer::onTransportText(const QString &json)
         m_serverHelloReceived = true;
         setStatusText(tr("Ready"));
         emit connectionStateChanged();
+        emit playerRegistered();
         maybeSendInitialClientState();
         if (!m_initialStateSent) {
             m_initialStateFallbackTimer.start();
@@ -1355,12 +1424,40 @@ void SendspinPlayer::setPlaying(bool playing)
     emit playbackStateChanged();
 }
 
+QString SendspinPlayer::clientIdFromPublicKey(const QByteArray &pubKey)
+{
+    if (pubKey.size() != NoiseSession::kKeySize) {
+        return QString();
+    }
+    QByteArray b64 = pubKey.toBase64();
+    b64.replace('+', '-');
+    b64.replace('/', '_');
+    while (b64.endsWith('=')) {
+        b64.chop(1);
+    }
+    return QString::fromLatin1(b64);
+}
+
+bool SendspinPlayer::effectiveDirectMode() const
+{
+    if (!m_settings || m_settings->sendspinMode() != QLatin1String("direct")) {
+        return false;
+    }
+    if (!m_maBaseUrl.isValid()) {
+        return false;
+    }
+    const QString scheme = m_maBaseUrl.scheme().toLower();
+    // Direct Noise_KKpsk2 (:8927) uses unencrypted ws:// on LAN; external https://
+    // reverse-proxy connections must route through wss://<host>/sendspin instead.
+    return scheme == QLatin1String("http") || scheme == QLatin1String("ws");
+}
+
 QUrl SendspinPlayer::buildSendspinUrl() const
 {
     if (!m_maBaseUrl.isValid() || m_maBaseUrl.host().isEmpty()) {
         return QUrl();
     }
-    const bool directMode = m_settings && m_settings->sendspinMode() == QLatin1String("direct");
+    const bool directMode = effectiveDirectMode();
     QUrl url = m_maBaseUrl;
     if (directMode) {
         url.setScheme(QStringLiteral("ws"));

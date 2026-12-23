@@ -541,8 +541,14 @@ void WebRtcSession::teardownPeerConnection(bool notifyApiDisconnect, const QStri
         m_pc.reset();
     }
 
+    const bool notifySendspinClosed = notifyApiDisconnect && m_sendspinRequested;
+    m_sendspinRequested = false;
+
     if (notifyApiDisconnect) {
         setApiState(IMaTransport::ConnectionState::Disconnected);
+        if (notifySendspinClosed) {
+            emit sendspinClosed(reason);
+        }
         emit apiDisconnected(reason);
     }
 }

@@ -1,6 +1,12 @@
-# harbour-music-assistant
+<p align="center">
+<img src="icons/172x172/harbour-music-assistant.png" alt="Application Logo" />
+<h1>Music Assistant for Sailfish OS</h1>
+<h2>Native Sailfish OS client for **Music Assistant**, with local on-device playback</h2>
+</p>
 
-Native Sailfish OS client for **Music Assistant** (2.7+ / 2.8+, API `schema_version >= 28`), built with **C++17** and **QML / Sailfish Silica**.
+---
+
+
 
 ## Features
 
@@ -8,6 +14,10 @@ Native Sailfish OS client for **Music Assistant** (2.7+ / 2.8+, API `schema_vers
 - **Full Library Browsing & Search**: Home/Discover (*Recently Played*, *In Progress*, *Recommendations*), Artists, Albums, Tracks, Playlists, Radios, Podcasts, Audiobooks, hierarchical provider folders (`music/browse`), and debounced cross-provider search (`music/search`).
 - **Queue, Players & Group Sync**: Play Now, Replace Queue, Play Next, Add to Queue, Start Radio, live queue reordering/removal, per-player volume/mute/power controls, group leader resolution, and group member editing.
 - **Local & Bluetooth Playback (Sendspin)**: Built-in `player@v1` / `controller@v1` / `metadata@v1` / `artwork@v1` client supporting MA Proxy (`:8095/sendspin`) and Direct Noise_KKpsk2 (`:8927/sendspin`) modes, streaming **FLAC** (`dr_flac`), **Opus** (static `libopus`), and **PCM** on dedicated decoder and `QAudioOutput` threads with NTP-style clock sync, `libkeepalive` background playback, `Amber.Mpris 1.0` lockscreen/AVRCP controls, and Bluetooth A2DP latency calibration + disconnect auto-pause.
+
+## Requirements
+
+(2.7+ / 2.8+, API `schema_version >= 28`), built with **C++17** and **QML / Sailfish Silica**.
 
 ## Building, Signing & Testing
 

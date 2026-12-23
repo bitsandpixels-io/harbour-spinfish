@@ -271,6 +271,9 @@ private slots:
         bool sawServerInfo = false;
         bool sawSendspinAuth = false;
         bool sawSendspinPing = false;
+        bool rejectSendspinAuthWithClose = false;
+        bool rejectSendspinAuthWithError = false;
+        int sendspinDirectHelloCount = 0;
 
         QObject::connect(&sigServer, &QWebSocketServer::newConnection, this, [&]() {
             clientSigSock = sigServer.nextPendingConnection();
@@ -416,16 +419,31 @@ private slots:
                 });
             } else if (label == "sendspin") {
                 serverSendspinDc = dc;
-                dc->onMessage([&, dc](rtc::message_variant var) {
+                auto sawFirstMsg = std::make_shared<bool>(false);
+                dc->onMessage([&, dc, sawFirstMsg](rtc::message_variant var) {
                     if (std::holds_alternative<std::string>(var)) {
                         const QJsonObject obj = QJsonDocument::fromJson(
                             QByteArray::fromStdString(std::get<std::string>(var))).object();
-                        if (obj.value(QStringLiteral("type")).toString() == QLatin1String("auth")) {
+                        const QString msgType = obj.value(QStringLiteral("type")).toString();
+                        const bool isFirst = !(*sawFirstMsg);
+                        *sawFirstMsg = true;
+                        if (msgType == QLatin1String("auth")) {
+                            if (rejectSendspinAuthWithError) {
+                                dc->send("{\"type\":\"auth_error\",\"message\":\"Invalid token\"}");
+                                return;
+                            }
+                            if (rejectSendspinAuthWithClose) {
+                                dc->close();
+                                return;
+                            }
                             sawSendspinAuth = (obj.value(QStringLiteral("token")).toString()
                                                == QLatin1String("tok_webrtc_123"));
                             dc->send("{\"type\":\"auth_ok\"}");
-                        } else if (obj.value(QStringLiteral("type")).toString() == QLatin1String("client/hello")) {
+                        } else if (msgType == QLatin1String("client/hello")) {
                             sawSendspinPing = true;
+                            if (rejectSendspinAuthWithClose && isFirst) {
+                                ++sendspinDirectHelloCount;
+                            }
                             dc->send("{\"type\":\"server/hello\",\"payload\":{}}");
                             const QByteArray binFrame("\x04\x00\x00\x00\x00\x00\x00\x00\x01", 9);
                             dc->send(reinterpret_cast<const rtc::byte *>(binFrame.constData()),
@@ -496,6 +514,43 @@ private slots:
         QVERIFY(sawSendspinPing);
 
         sendspinTransport.disconnectFromEndpoint();
+
+        // Fallback when WebRTC gateway bridges "sendspin" directly without auth_ok
+        // (closing the channel on unexpected {"type":"auth"} before client/hello).
+        rejectSendspinAuthWithClose = true;
+        sawSendspinPing = false;
+        ma::WebRtcSendspinTransport directBridgeTransport(&webrtc);
+        QSignalSpy directConnectedSpy(&directBridgeTransport, &ma::ISendspinTransport::connected);
+        QSignalSpy directDisconnectedSpy(&directBridgeTransport, &ma::ISendspinTransport::disconnected);
+        QSignalSpy directTextSpy(&directBridgeTransport, &ma::ISendspinTransport::textReceived);
+        QSignalSpy directBinarySpy(&directBridgeTransport, &ma::ISendspinTransport::binaryReceived);
+
+        directBridgeTransport.connectToEndpoint(baseUrl,
+                                                client.accessToken(),
+                                                ma::ISendspinTransport::Mode::Proxy);
+        QTRY_COMPARE_WITH_TIMEOUT(directConnectedSpy.count(), 1, 5000);
+        QCOMPARE(directDisconnectedSpy.count(), 0);
+
+        directBridgeTransport.sendText(QStringLiteral("{\"type\":\"client/hello\",\"payload\":{}}"));
+        QTRY_COMPARE_WITH_TIMEOUT(directTextSpy.count(), 1, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(directBinarySpy.count(), 1, 5000);
+        QCOMPARE(sendspinDirectHelloCount, 1);
+        QVERIFY(sawSendspinPing);
+        directBridgeTransport.disconnectFromEndpoint();
+
+        // Explicit auth_error must NOT fall back to unauthenticated mode.
+        rejectSendspinAuthWithClose = false;
+        rejectSendspinAuthWithError = true;
+        ma::WebRtcSendspinTransport badAuthTransport(&webrtc);
+        QSignalSpy badConnectedSpy(&badAuthTransport, &ma::ISendspinTransport::connected);
+        QSignalSpy badErrorSpy(&badAuthTransport, &ma::ISendspinTransport::transportError);
+        badAuthTransport.connectToEndpoint(baseUrl,
+                                           QStringLiteral("wrong_token"),
+                                           ma::ISendspinTransport::Mode::Proxy);
+        QTRY_COMPARE_WITH_TIMEOUT(badErrorSpy.count(), 1, 5000);
+        QCOMPARE(badConnectedSpy.count(), 0);
+        QCOMPARE(badAuthTransport.state(), ma::ISendspinTransport::State::Disconnected);
+
         client.disconnectFromServer();
         serverPc->resetCallbacks();
         serverPc->close();

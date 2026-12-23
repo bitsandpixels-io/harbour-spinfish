@@ -3,6 +3,7 @@
 #include "sendspin/ISendspinTransport.h"
 
 #include <QTimer>
+#include <QUrl>
 
 namespace ma {
 
@@ -11,16 +12,19 @@ class WebRtcSession;
 /**
  * @brief Sendspin transport over a Music Assistant WebRTC "sendspin" DataChannel.
  *
- * Uses the same JSON auth handshake as MA Proxy mode:
+ * Probes the MA proxy JSON auth handshake first:
  *   client -> {"type": "auth", "token": "<ma-token>"}
  *   server -> {"type": "auth_ok"}
+ * and automatically falls back to direct Sendspin (where the WebRTC gateway
+ * already authenticated via "ma-api" and expects "client/hello" directly) if
+ * the server closes or ignores the auth probe.
  */
 class WebRtcSendspinTransport : public ISendspinTransport
 {
     Q_OBJECT
 
 public:
-    static constexpr int kHandshakeTimeoutMs = 10000;
+    static constexpr int kHandshakeTimeoutMs = 4000;
     static constexpr int kMaxPayloadBytes = 8 * 1024 * 1024;
 
     explicit WebRtcSendspinTransport(WebRtcSession *session, QObject *parent = nullptr);
@@ -46,11 +50,16 @@ private slots:
 
 private:
     void setState(State state);
+    void retryWithoutAuthHandshake();
 
     WebRtcSession *m_session = nullptr;
     State m_state = State::Disconnected;
+    QUrl m_lastEndpointUrl;
+    QString m_lastAuthToken;
     QString m_authToken;
     bool m_active = false;
+    bool m_skipAuthHandshake = false;
+    bool m_explicitAuthError = false;
     QTimer m_handshakeTimer;
 };
 

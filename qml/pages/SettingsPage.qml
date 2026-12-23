@@ -160,6 +160,7 @@ Page {
             ComboBox {
                 width: parent.width
                 visible: !appController.isWebRtcUrl(appController.serverUrl)
+                         && appController.serverUrl.toLowerCase().indexOf("https://") !== 0
                 label: qsTr("Connection Mode")
                 currentIndex: appController.sendspinMode === "direct" ? 1 : 0
                 menu: ContextMenu {

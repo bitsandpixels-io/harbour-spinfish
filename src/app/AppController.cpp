@@ -89,6 +89,13 @@ AppController::AppController(QObject *parent)
             this, &AppController::actionNotification);
     connect(m_sendspinPlayer.get(), &SendspinPlayer::errorOccurred,
             this, &AppController::actionNotification);
+    connect(m_sendspinPlayer.get(), &SendspinPlayer::playerRegistered,
+            this, [this]() {
+        if (m_maClient->state() == MaClient::ClientState::Ready
+            && m_playerModel->localPlayerId().isEmpty()) {
+            m_playerModel->refresh();
+        }
+    });
     connect(m_netConfig.get(), &QNetworkConfigurationManager::onlineStateChanged,
             m_wsTransport.get(), &DirectWsTransport::onOnlineStateChanged);
     connect(m_netConfig.get(), &QNetworkConfigurationManager::onlineStateChanged,

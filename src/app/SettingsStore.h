@@ -30,8 +30,9 @@ public:
     void clearTrustedCertFingerprint(const QString &hostPort);
     void clearAllTrustedCerts();
 
-    /** @brief Persistent UUID identifying this device as a Sendspin player. */
+    /** @brief Persistent identifier identifying this device as a Sendspin player. */
     QString clientId();
+    void setClientId(const QString &clientId);
     QString clientName() const;
     void setClientName(const QString &name);
 

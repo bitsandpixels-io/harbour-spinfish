@@ -10,6 +10,8 @@
 #include "ma/PlayerListModel.h"
 #include "ma/QueueListModel.h"
 #include "ma/SearchModel.h"
+#include "sendspin/NoiseSession.h"
+#include "sendspin/SendspinPlayer.h"
 #include "transport/IMaTransport.h"
 
 #include <QJsonArray>
@@ -458,6 +460,54 @@ private slots:
             QJsonObject{{QStringLiteral("event"), QStringLiteral("player_updated")},
                         {QStringLiteral("data"), localAvailable}}).toJson(QJsonDocument::Compact)));
         QCOMPARE(players.activePlayerId(), QStringLiteral("living_room"));
+    }
+
+    void unifiedClientIdAndExternalHttpsProxyFallback()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        QCoreApplication::setOrganizationName(QStringLiteral("harbour-music-assistant-test"));
+        QCoreApplication::setApplicationName(QStringLiteral("harbour-music-assistant-test"));
+
+        QByteArray priv, pub;
+        QVERIFY(ma::NoiseSession::generateStaticKeyPair(priv, pub));
+        const QString unifiedId = ma::SendspinPlayer::clientIdFromPublicKey(pub);
+        QCOMPARE(unifiedId.size(), 43);
+        QVERIFY(!unifiedId.contains(QLatin1Char('+')));
+        QVERIFY(!unifiedId.contains(QLatin1Char('/')));
+        QVERIFY(!unifiedId.contains(QLatin1Char('=')));
+
+        ma::SettingsStore settings;
+        settings.setClientId(unifiedId);
+        QCOMPARE(settings.clientId(), unifiedId);
+
+        MockMaTransport transport;
+        ma::MaClient client(&transport);
+        ma::PlayerListModel players(&client, &settings);
+        client.connectAndAuthenticate(QUrl(QStringLiteral("http://localhost:8095")),
+                                      QStringLiteral("tok"));
+        emit transport.textMessageReceived(QString::fromUtf8(QJsonDocument(
+            QJsonObject{{QStringLiteral("event"), QStringLiteral("player_added")},
+                        {QStringLiteral("data"), QJsonObject{
+                            {QStringLiteral("player_id"), unifiedId},
+                            {QStringLiteral("display_name"), QStringLiteral("Sailfish OS")},
+                            {QStringLiteral("available"), true}
+                        }}}).toJson(QJsonDocument::Compact)));
+        QCOMPARE(players.localPlayerId(), unifiedId);
+
+        // Even if direct mode is selected in settings, https:// endpoints must route
+        // Sendspin over wss://<host>/sendspin instead of unencrypted port 8927.
+        settings.setSendspinEnabled(false);
+        settings.setSendspinMode(QStringLiteral("direct"));
+        ma::SendspinPlayer player(&settings, nullptr);
+        player.setServerEndpoint(QUrl(QStringLiteral("https://ma.example.com:8443")), QStringLiteral("tok"));
+        QVERIFY(!player.effectiveDirectMode());
+        QCOMPARE(player.buildSendspinUrl().toString(),
+                 QStringLiteral("wss://ma.example.com:8443/sendspin"));
+
+        player.setServerEndpoint(QUrl(QStringLiteral("http://192.168.1.50:8095")), QStringLiteral("tok"));
+        QVERIFY(player.effectiveDirectMode());
+        QCOMPARE(player.buildSendspinUrl().toString(),
+                 QStringLiteral("ws://192.168.1.50:8927/sendspin"));
     }
 };
 

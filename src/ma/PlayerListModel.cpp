@@ -256,6 +256,13 @@ QString PlayerListModel::localPlayerId() const
     if (cid.isEmpty()) {
         return QString();
     }
+    // Prefer exact case-sensitive match (base64url X25519 client_id), with a
+    // case-insensitive fallback for legacy UUID client IDs.
+    for (const PlayerInfo &p : m_players) {
+        if (p.playerId == cid) {
+            return p.playerId;
+        }
+    }
     for (const PlayerInfo &p : m_players) {
         if (p.playerId.compare(cid, Qt::CaseInsensitive) == 0) {
             return p.playerId;

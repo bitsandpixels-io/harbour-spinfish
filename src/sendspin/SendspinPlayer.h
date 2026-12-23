@@ -145,9 +145,17 @@ public:
                                       QByteArray &payloadOut,
                                       int headerSizeHint = 0);
 
+    /** @brief Encodes a 32-byte X25519 public key into a 43-char unpadded base64url client_id. */
+    static QString clientIdFromPublicKey(const QByteArray &pubKey);
+
+    /** @brief Resolves the Sendspin WebSocket URL for the active endpoint and effective mode. */
+    QUrl buildSendspinUrl() const;
+    bool effectiveDirectMode() const;
+
 signals:
     void enabledChanged();
     void connectionStateChanged();
+    void playerRegistered();
     void playbackStateChanged();
     void streamInfoChanged();
     void volumeChanged();
@@ -184,6 +192,8 @@ private slots:
 private:
     void loadDirectCredentialsAndConnect(const QUrl &url, quint64 connGen);
     void refreshDirectKeySummary();
+    bool generateAndSaveDirectKeysInternal(bool emitUiFeedback, bool reconnectAfterSave);
+    void stopTransport(bool clearEndpoint);
     void sendJson(const QJsonObject &obj);
     void sendClientHello();
     void sendClientTime();
@@ -199,7 +209,6 @@ private:
     void handleServerTime(const QJsonObject &payload);
     void setStatusText(const QString &text);
     void setPlaying(bool playing);
-    QUrl buildSendspinUrl() const;
 
     SettingsStore *m_settings = nullptr;
     SecretStore *m_secrets = nullptr;
@@ -232,6 +241,8 @@ private:
     QString m_activeCodecBadge;
     QString m_localPublicKeyBase64;
     bool m_hasDirectPairing = false;
+    bool m_directPubLoaded = false;
+    bool m_generatingUnifiedKey = false;
     int m_detectedAudioHeaderBytes = 0;
 
     int m_volume = 100;
