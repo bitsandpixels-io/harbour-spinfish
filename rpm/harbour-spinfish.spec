@@ -1,6 +1,6 @@
 Name:       harbour-spinfish
 Summary:    Spinfish — native Music Assistant client for Sailfish OS
-Version:    0.2.0
+Version:    0.3.0
 Release:    1
 License:    MIT and BSD-3-Clause and MPLv2.0
 URL:        https://github.com/music-assistant/harbour-spinfish
@@ -60,6 +60,9 @@ desktop-file-install --delete-original \
 %{_datadir}/icons/hicolor/*/apps/%{name}.png
 
 %changelog
+* Thu Dec 24 2026 Lukasz Tuz <lukasz@bitsandpixels.io> - 0.3.0-1
+- Release 0.3.0
+
 * Wed Dec 23 2026 Lukasz Tuz <lukasz@bitsandpixels.io> - 0.2.0-1
 - Release 0.2.0
 
