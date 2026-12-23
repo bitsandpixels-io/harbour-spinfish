@@ -31,6 +31,7 @@ public:
     explicit SendspinWsTransport(SettingsStore *settings, QObject *parent = nullptr);
     ~SendspinWsTransport() override;
 
+    /** @brief Configures X25519 keys & PSK used when connecting in Mode::Direct. */
     void setNoiseCredentials(const QByteArray &localPriv,
                              const QByteArray &localPub,
                              const QByteArray &remotePub,
@@ -38,6 +39,8 @@ public:
                              NoiseSession::CipherSuite suite = NoiseSession::CipherSuite::AesGcm);
 
     State state() const override;
+
+    /** @brief Opens the Sendspin WebSocket and runs either JSON token auth (Proxy) or Noise_KKpsk2 (Direct). */
     void connectToEndpoint(const QUrl &wsUrl,
                            const QString &authToken,
                            Mode mode) override;

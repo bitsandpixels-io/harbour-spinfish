@@ -82,6 +82,9 @@ void BluetoothMonitor::handleAudioStreamDisconnected()
     if (m_sendspin) {
         m_sendspin->setBluetoothAudioActive(false, 0);
     }
+    // Sailfish.Bluetooth can fire audioStreamDisconnected AND drop available->false
+    // back-to-back; guard with m_disconnectHandled so we only auto-pause once
+    // (don't want a stray play/pause toggle waking the phone speaker on the train).
     if (m_disconnectHandled) {
         return;
     }

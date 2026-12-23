@@ -45,12 +45,22 @@ public:
     explicit SecretStore(QObject *parent = nullptr);
     ~SecretStore() override;
 
+    /** @brief Loads the saved server URL and MA access token sequentially. */
     void loadCredentials(CredentialsCallback callback);
+
+    /** @brief Persists server URL and MA access token into Sailfish Secrets. */
     void saveCredentials(const QString &serverUrl, const QString &token, BoolCallback callback);
+
+    /** @brief Deletes saved server URL and MA access token on logout. */
     void clearCredentials(BoolCallback callback);
 
+    /** @brief Ensures the collection exists and stores an encrypted binary secret (overwriting if needed). */
     void storeSecret(const QString &key, const QByteArray &value, BoolCallback callback);
+
+    /** @brief Reads an encrypted secret; missing secrets return (empty, false, no error). */
     void loadSecret(const QString &key, ReadCallback callback);
+
+    /** @brief Removes a secret if present (treating missing secrets as success). */
     void deleteSecret(const QString &key, BoolCallback callback);
 
 private:

@@ -60,23 +60,31 @@ public:
     QUrl serverBaseUrl() const;
     QString accessToken() const;
 
+    /** @brief Connects to baseUrl and authenticates immediately using an existing access token. */
     void connectAndAuthenticate(const QUrl &baseUrl, const QString &accessToken);
+
+    /** @brief Connects and executes RPC "auth/login" -> "auth" -> "server/info" (used over WebRTC). */
     void connectAndLogin(const QUrl &baseUrl,
                          const QString &username,
                          const QString &password);
+
+    /** @brief Closes the transport, clears the token from memory, and fails pending calls. */
     void disconnectFromServer();
 
+    /** @brief Sends a Music Assistant JSON-RPC command with per-call timeout tracking. */
     QString sendCommand(const QString &command,
                         const QJsonObject &args,
                         ResponseCallback callback,
                         int timeoutMs = kDefaultTimeoutMs);
 
+    /** @brief Context-scoped sendCommand(): skips invoking @p callback if @p context is destroyed. */
     QString sendCommand(const QString &command,
                         const QJsonObject &args,
                         QObject *context,
                         ResponseCallback callback,
                         int timeoutMs = kDefaultTimeoutMs);
 
+    /** @brief Maps http(s)://host:port to ws(s)://host:port/ws (preserving webrtc:// URLs). */
     static QUrl buildWebSocketUrl(const QUrl &baseUrl);
 
 signals:

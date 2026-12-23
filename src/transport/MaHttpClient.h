@@ -39,18 +39,22 @@ public:
     explicit MaHttpClient(SettingsStore *settings, QObject *parent = nullptr);
     ~MaHttpClient() override;
 
+    /** @brief Attaches the shared WebRTC session used for proxying webrtc:// artwork fetches. */
     void setWebRtcSession(WebRtcSession *session);
 
+    /** @brief Authenticates via POST <baseUrl>/auth/login and returns an MA access token. */
     void login(const QUrl &baseUrl,
                const QString &username,
                const QString &password,
                LoginCallback callback);
 
+    /** @brief Fetches artwork bytes safely from any thread (bounces onto MaHttpClient's QThread). */
     void fetchImage(const QUrl &url,
                     const QString &authToken,
                     const QUrl &serverBaseUrl,
                     ImageCallback callback) override;
 
+    /** @brief True when candidate matches the MA server's scheme, host, and port (safe to send Bearer token). */
     static bool isSameServerOrigin(const QUrl &candidate, const QUrl &serverBaseUrl);
 
 signals:

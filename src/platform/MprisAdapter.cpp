@@ -54,6 +54,8 @@ QString MprisAdapter::targetPlayerId() const
     if (!m_players) {
         return QString();
     }
+    // Always bind hardware media/lockscreen keys to the local Sailfish player when
+    // Sendspin is enabled, even if the user is browsing/queueing on a remote speaker.
     if (m_sendspin && m_sendspin->enabled()) {
         return m_players->localPlayerId();
     }

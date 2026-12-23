@@ -9,8 +9,10 @@
 #include <QUrl>
 
 namespace ma {
+/** @brief Helpers for host:port keying and SHA-256 TLS certificate presentation. */
 namespace TlsUtils {
 
+/** @brief Canonical lowercase "host:port" key for QSettings certificate pinning. */
 inline QString hostPortKey(const QUrl &url)
 {
     const QString host = url.host().toLower();

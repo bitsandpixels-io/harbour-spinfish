@@ -36,6 +36,7 @@ public:
     AudioDecoder(const AudioDecoder &) = delete;
     AudioDecoder &operator=(const AudioDecoder &) = delete;
 
+    /** @brief Configures decoder state for flac/opus/pcm and target PulseAudio sample width (16 or 32 bit). */
     bool configure(const QString &codecName,
                    int sampleRate,
                    int channels,
@@ -44,9 +45,13 @@ public:
                    int targetOutputBits,
                    QString *errorOut = nullptr);
 
+    /** @brief Tears down active codec handles and clears pending buffers. */
     void reset();
+
+    /** @brief Drops incomplete FLAC frames without discarding codec configuration (e.g., on seek). */
     void flush();
 
+    /** @brief Decodes one Sendspin audio payload into interleaved signed LE PCM bytes. */
     bool decodeChunk(const QByteArray &payload,
                      QByteArray &pcmOut,
                      QString *errorOut = nullptr);
@@ -57,6 +62,7 @@ public:
     int inputBitDepth() const;
     int outputBitDepth() const;
 
+    /** @brief Synthesizes a minimal 42-byte fLaC+STREAMINFO header when stream/start omits one. */
     static QByteArray buildFlacStreamInfoHeader(int sampleRate, int channels, int bitDepth);
 
 private:

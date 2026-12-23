@@ -28,6 +28,8 @@ void KeepAliveManager::setActive(bool active)
         return;
     }
     m_active = active;
+    // Tell Sailfish's DSME/keepalive daemon to keep the CPU from deep-sleeping
+    // mid-song; release as soon as Sendspin pauses so battery life doesn't tank.
     if (m_activity) {
         if (m_active) {
             m_activity->run();

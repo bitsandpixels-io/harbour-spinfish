@@ -35,11 +35,16 @@ public:
     bool scanning() const;
     QVariantList servers() const;
 
+    /** @brief Clears cached records and starts a 6-second mDNS scan on UDP 5353 (or unicast fallback). */
     Q_INVOKABLE void startDiscovery();
+
+    /** @brief Stops periodic mDNS queries and closes the UDP socket. */
     Q_INVOKABLE void stopDiscovery();
 
-    // Exposed for unit testing DNS-SD response parsing and sender validation.
+    /** @brief Parses a raw DNS-SD response packet (exposed for unit tests). */
     void processDatagram(const QByteArray &packet);
+
+    /** @brief Rejects off-LAN/spoofed mDNS packets by checking private ranges and interface subnets. */
     static bool isSenderOnLocalSubnet(const QHostAddress &sender);
 
 signals:

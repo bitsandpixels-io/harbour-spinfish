@@ -87,6 +87,8 @@ IMaTransport::ConnectionState MaTransportRouter::state() const
 
 void MaTransportRouter::connectToServer(const QUrl &url)
 {
+    // Switch backends cleanly: tear down the old transport before waking the new
+    // one so stray disconnected() signals don't confuse MaClient.
     if (WebRtcUtils::isWebRtcUrl(url)) {
         if (m_ws && m_active == ActiveBackend::WebSocket) {
             m_ws->disconnectFromServer();

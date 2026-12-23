@@ -22,6 +22,8 @@ public:
     ~KeepAliveManager() override;
 
     bool active() const;
+
+    /** @brief Engages or releases libkeepalive BackgroundActivity (keep on strictly during playback). */
     void setActive(bool active);
 
 signals:

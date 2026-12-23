@@ -83,6 +83,7 @@ public:
             return;
         }
 
+        // Check disk cache before bothering the network (and decode off the GUI thread).
         const QString cacheKey = resolvedUrl.toString(QUrl::FullyEncoded);
         const QString cachePath = provider->cacheFileForKey(cacheKey);
         const QByteArray cached = provider->readFromDiskCache(cachePath);
@@ -421,6 +422,7 @@ void MaImageProvider::evictIfNeededLocked()
         return;
     }
 
+    // Use mtime as our poor-man's LRU timestamp; touchFileMtime() bumps it on read hits.
     std::sort(entries.begin(), entries.end(), [](const QFileInfo &a, const QFileInfo &b) {
         return a.lastModified() < b.lastModified();
     });

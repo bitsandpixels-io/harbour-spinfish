@@ -104,8 +104,13 @@ public:
     int activeQueueCount() const;
     int activeQueueIndex() const;
 
+    /** @brief Resolves the effective queue ID for @p playerId (following group leaders and active_source). */
     QString resolveQueueIdForPlayer(const QString &playerId) const;
+
+    /** @brief Walks synced_to / active_group links (up to 4 hops) to find the sync-group leader. */
     QString resolveLeaderPlayerId(const QString &playerId) const;
+
+    /** @brief Returns the MA player ID matching this device's Sendspin clientId (if enabled & registered). */
     QString localPlayerId() const;
     bool hasPlayer(const QString &playerId) const;
     bool hasMediaForPlayer(const QString &playerId) const;
@@ -124,10 +129,16 @@ public:
     Q_INVOKABLE QVariantMap playerDetails(const QString &playerId) const;
     Q_INVOKABLE QVariantList availableGroupCandidates(const QString &targetPlayerId) const;
 
+    /** @brief Fetches players/all and player_queues/all and reconciles active selection. */
     Q_INVOKABLE void refresh();
+
+    /** @brief Resets players, queues, and startup-selection flags on disconnect. */
     Q_INVOKABLE void clear();
+
+    /** @brief Makes @p playerId the active player in UI/MPRIS and persists it to settings. */
     Q_INVOKABLE void selectPlayer(const QString &playerId);
 
+    /** @brief Toggles play/pause on the resolved queue (or falls back to player cmd). */
     Q_INVOKABLE void playPause(const QString &playerId = QString());
     Q_INVOKABLE void nextTrack(const QString &playerId = QString());
     Q_INVOKABLE void previousTrack(const QString &playerId = QString());
@@ -137,10 +148,13 @@ public:
     Q_INVOKABLE void togglePower(const QString &playerId = QString());
     Q_INVOKABLE void toggleShuffle(const QString &playerId = QString());
     Q_INVOKABLE void cycleRepeat(const QString &playerId = QString());
+
+    /** @brief Adds or removes sync-group members via players/cmd/set_members. */
     Q_INVOKABLE void setGroupMembers(const QString &targetPlayerId,
                                      const QStringList &addIds,
                                      const QStringList &removeIds);
 
+    /** @brief Enqueues or plays URI(s) on the active (or overridden) queue via player_queues/play_media. */
     Q_INVOKABLE void playMedia(const QVariant &mediaUriOrList,
                                    const QString &option = QStringLiteral("play"),
                                    bool radioMode = false,

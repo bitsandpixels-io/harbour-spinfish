@@ -324,6 +324,8 @@ void MaClient::sendAuthCommand()
 
     sendCommand(QStringLiteral("auth"), args, this, [this](const QJsonValue &result, const QString &error) {
         if (!error.isEmpty()) {
+            // Stop reconnect loops immediately on auth errors so an invalid token
+            // sends the user back to ConnectPage instead of hammering the server.
             if (m_transport) {
                 m_transport->haltReconnect();
             }
@@ -358,6 +360,8 @@ void MaClient::sendServerInfoCommand()
     sendCommand(QStringLiteral("server/info"), QJsonObject(), this,
                 [this](const QJsonValue &result, const QString &error) {
         if (!error.isEmpty()) {
+            // Some MA versions push an unsolicited ServerInfoMessage right on connect;
+            // if we already captured a valid schema_version from that, accept it.
             if (m_schemaVersion >= kMinSchemaVersion) {
                 // Server already sent unsolicited ServerInfoMessage on connect.
                 setState(ClientState::Ready);

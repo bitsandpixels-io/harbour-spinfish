@@ -27,17 +27,25 @@ public:
     explicit MaImageProvider(IMaImageFetcher *fetcher);
     ~MaImageProvider() override;
 
+    /** @brief Marks provider dead and wipes token before QQmlEngine destroys it. */
     void invalidate();
+
+    /** @brief Updates server base URL and auth token used to resolve relative /imageproxy paths. */
     void setServerConfig(const QUrl &serverBaseUrl, const QString &accessToken);
 
+    /** @brief Entry point invoked by QML Image elements on image://ma/<id>. */
     QQuickImageResponse *requestImageResponse(const QString &id,
                                               const QSize &requestedSize) override;
 
+    /** @brief Returns a local file:// URL if cached on disk (and bumps mtime for LRU). */
     QString cachedFilePath(const QString &imageKey) const;
+
+    /** @brief Downloads & caches artwork asynchronously so MPRIS/lockscreen can read a file:// URL. */
     void prefetchArtwork(const QString &imageKey, const std::function<void(const QString &fileUrl)> &onReady);
     qint64 cacheUsageBytes() const;
     void clearCache();
 
+    /** @brief Resolves a relative MA imageproxy path or external URL into a fetchable QUrl. */
     QUrl resolveArtworkUrl(const QString &imageKey, const QSize &requestedSize) const;
     QString cacheFileForKey(const QString &canonicalKey) const;
 

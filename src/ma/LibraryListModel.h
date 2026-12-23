@@ -79,7 +79,10 @@ public:
     int count() const;
     QString errorText() const;
 
+    /** @brief Resets pagination and fetches page 0 using current sort/filter/search properties. */
     Q_INVOKABLE void reload();
+
+    /** @brief Returns URIs of all currently loaded playable items for "Play/Shuffle All". */
     Q_INVOKABLE QStringList allPlayableUris() const;
 
 signals:

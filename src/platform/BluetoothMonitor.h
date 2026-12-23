@@ -39,10 +39,13 @@ public:
     void setSyncOffsetMs(int ms);
     void setAutoPauseOnDisconnect(bool enabled);
 
+    /** @brief Syncs QML CurrentBluetoothAudioDevice properties into Sendspin A2DP latency. */
     Q_INVOKABLE void updateDeviceState(bool available,
                                        const QString &address,
                                        const QString &iconName,
                                        bool audioPlaying);
+
+    /** @brief Resets A2DP offset to 0ms and requests auto-pause when BT audio drops. */
     Q_INVOKABLE void handleAudioStreamDisconnected();
 
 signals:

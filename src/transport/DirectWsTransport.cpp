@@ -103,6 +103,8 @@ void DirectWsTransport::openSocket()
     if (!m_wsUrl.isValid()) {
         return;
     }
+    // Clear m_tlsRejected before opening so a newly-trusted cert can retry cleanly;
+    // abort any lingering socket first because QtWebSockets won't reopen mid-close.
     m_tlsRejected = false;
     if (m_socket->state() != QAbstractSocket::UnconnectedState) {
         m_socket->abort();
@@ -171,6 +173,8 @@ void DirectWsTransport::onSslErrors(const QList<QSslError> &errors)
         return;
     }
 
+    // Halt auto-reconnect until the user explicitly accepts or rejects the cert—
+    // otherwise exponential backoff would spam the TLS dialog every few seconds.
     m_tlsRejected = true;
     m_reconnectHalted = true;
     m_shouldBeConnected = false;

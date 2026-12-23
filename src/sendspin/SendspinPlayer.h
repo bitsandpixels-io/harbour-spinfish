@@ -110,21 +110,35 @@ public:
     bool systemVolumeSynced() const;
     SystemVolumeController *systemVolumeController() const;
 
+    /** @brief Wires the shared WebRTC session so webrtc:// servers use the "sendspin" DataChannel. */
     void setWebRtcSession(WebRtcSession *session);
+
+    /** @brief Updates the target MA server endpoint and (re)connects Sendspin if enabled. */
     void setServerEndpoint(const QUrl &maBaseUrl, const QString &authToken);
+
+    /** @brief Tears down active Sendspin transport, stops decoder/audio, and scrubs auth token. */
     void disconnectSession();
+
+    /** @brief Updates BT A2DP playout delay compensation (applied immediately to future frames). */
     void setBluetoothAudioActive(bool active, int syncOffsetMs);
     void setBluetoothSyncOffsetMs(int syncOffsetMs);
     void updateBufferTargetMs(int bufferMs);
 
+    /** @brief (Re)connects Sendspin using WebRTC, MA Proxy, or Direct Noise_KKpsk2 mode. */
     Q_INVOKABLE void reconnect();
     Q_INVOKABLE void setLocalVolume(int volumePercent);
+
+    /** @brief Sends a local controller@v1 command (play/pause/next/previous) to the Sendspin group. */
     Q_INVOKABLE void sendControllerCommand(const QString &command);
+
+    /** @brief Generates and stores an X25519 keypair in Sailfish Secrets for Direct mode. */
     Q_INVOKABLE bool generateAndSaveDirectKeys();
+
+    /** @brief Saves the paired Direct Sendspin server public key (and optional PSK) in Sailfish Secrets. */
     Q_INVOKABLE bool importDirectPeerPairing(const QString &remotePubBase64,
                                              const QString &pskBase64 = QString());
 
-    // Exposed for unit testing binary frame header parsing.
+    /** @brief Parses a type-4 binary audio frame (supporting both 13-byte and legacy 9-byte headers). */
     static bool parseAudioBinaryFrame(const QByteArray &frame,
                                       qint64 &serverTimestampUsOut,
                                       quint32 &sendAheadUsOut,

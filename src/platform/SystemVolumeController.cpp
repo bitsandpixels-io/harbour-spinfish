@@ -170,6 +170,8 @@ void SystemVolumeController::onReconnectTimer()
 
 QString SystemVolumeController::resolvePulseDBusAddress() const
 {
+    // PulseAudio exposes com.Meego.MainVolume2 over a private peer D-Bus socket
+    // ($XDG_RUNTIME_DIR/pulse/dbus-socket), NOT the session bus.
     const QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
     if (!runtimeDir.isEmpty()) {
         const QString sockPath = runtimeDir + QStringLiteral("/pulse/dbus-socket");
@@ -254,6 +256,8 @@ void SystemVolumeController::subscribeSignals()
         return;
     }
 
+    // PulseAudio doesn't push signals automatically over peer D-Bus until you
+    // explicitly call org.PulseAudio.Core1.ListenForSignal—forget this and volume stays silent.
     QDBusMessage listenMsg = QDBusMessage::createMethodCall(
         QString(),
         QString::fromLatin1(kPulseCorePath),
@@ -282,6 +286,8 @@ void SystemVolumeController::applyStepUpdate(uint stepCount, uint currentStep, b
     m_stepCount = stepCount;
     m_currentStep = std::min(currentStep, stepCount - 1);
 
+    // Ignore PulseAudio's own echo of a step we just wrote within the last 1.5s,
+    // otherwise rounding between percent <-> discrete steps can cause slider ping-pong.
     if (m_pendingEchoStep >= 0
         && static_cast<int>(m_currentStep) == m_pendingEchoStep
         && m_lastWriteTimer.isValid()

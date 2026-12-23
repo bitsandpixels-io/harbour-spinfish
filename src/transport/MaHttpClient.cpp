@@ -52,6 +52,8 @@ void MaHttpClient::login(const QUrl &baseUrl,
     }
     loginUrl.setPath(path + QStringLiteral("/auth/login"));
 
+    // Disable redirects on login/artwork requests so a rogue 302 can never bounce
+    // credentials or our Bearer token off-origin.
     QNetworkRequest req(loginUrl);
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     req.setRawHeader("User-Agent", kUserAgent);
@@ -151,6 +153,8 @@ void MaHttpClient::fetchImage(const QUrl &url,
         m_pendingImageCallbacks.insert(id, std::move(callback));
     }
 
+    // QQuickAsyncImageProvider calls fetchImage() from QML's image loader threads,
+    // while QNetworkAccessManager strictly belongs to MaHttpClient's thread. Hop over cleanly.
     if (QThread::currentThread() == thread()) {
         startImageFetch(id, url, authToken, serverBaseUrl);
     } else {
@@ -231,6 +235,8 @@ void MaHttpClient::startImageFetch(quint64 requestId,
     req.setRawHeader("User-Agent", kUserAgent);
     req.setAttribute(QNetworkRequest::FollowRedirectsAttribute, false);
 
+    // Only attach the MA access token to our own server; third-party CDNs
+    // (Spotify/Tidal/etc.) shouldn't get a free copy of our Bearer token.
     if (!authToken.isEmpty() && isSameServerOrigin(url, serverBaseUrl)) {
         req.setRawHeader("Authorization", QByteArray("Bearer ") + authToken.toUtf8());
     }

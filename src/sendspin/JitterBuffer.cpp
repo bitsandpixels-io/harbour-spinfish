@@ -98,6 +98,8 @@ size_t JitterBuffer::push(const uint8_t *pcmData, size_t byteCount, int64_t targ
 
 void JitterBuffer::flushFromProducer()
 {
+    // Lock-free SPSC flush: producer only records the watermark it wants dropped up to
+    // and bumps m_flushVersion; consumer jumps m_readPos on the next pull() without mutexes.
     const uint64_t w = m_writePos.load(std::memory_order_relaxed);
     const uint64_t aw = m_anchorWrite.load(std::memory_order_relaxed);
     m_dropToBytePos.store(w, std::memory_order_release);

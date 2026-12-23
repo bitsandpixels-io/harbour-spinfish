@@ -223,6 +223,10 @@ bool AudioDecoder::decodeFlacChunk(const QByteArray &payload,
         activePayload = &input;
     }
 
+    // Sendspin splits FLAC into per-frame/chunk messages without repeating the "fLaC"
+    // container header, so we stitch our saved STREAMINFO header in front of every
+    // chunk and let dr_flac chew through it in memory. If a frame spans two chunks,
+    // dr_flac returns null and we park the partial bytes in m_flacPending until next chunk.
     const char *srcPtr = activePayload->constData();
     size_t srcSize = static_cast<size_t>(activePayload->size());
     if (!activePayload->startsWith("fLaC")) {

@@ -749,6 +749,9 @@ bool SendspinPlayer::parseAudioBinaryFrame(const QByteArray &frame,
 
 int SendspinPlayer::detectAudioHeaderBytes(const QByteArray &frame) const
 {
+    // Sendspin servers in the wild use either a 13-byte header (type + ts + send_ahead)
+    // or a legacy 9-byte header (type + ts). Sniff codec sync markers once per stream
+    // so we don't accidentally chew off 4 bytes of FLAC/Opus/PCM audio as "send_ahead".
     if (frame.size() < 9) {
         return 0;
     }
@@ -903,7 +906,8 @@ void SendspinPlayer::onTransportBinary(const QByteArray &data)
         }
         const int queued = m_inFlightDecoderFrames.load(std::memory_order_acquire);
         if (queued >= kMaxDecoderQueueDepth) {
-            // Drop excess frame rather than growing the queued invocation backlog unboundedly.
+            // Backpressure guard: if the decoder thread ever falls > 64 frames behind,
+            // drop excess frames rather than letting queued QMetaObject events eat RAM.
             return;
         }
         m_inFlightDecoderFrames.fetch_add(1, std::memory_order_acq_rel);

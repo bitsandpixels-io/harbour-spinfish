@@ -116,6 +116,7 @@ struct QueueInfo {
 
 namespace MaJson {
 
+/** @brief Extracts the primary image URL/path from metadata.images or item.image. */
 QString extractImageUrl(const QJsonObject &obj);
 MediaItem parseMediaItem(const QJsonObject &obj);
 QVector<MediaItem> parseMediaItemArray(const QJsonArray &arr);
@@ -124,9 +125,12 @@ PlayerInfo parsePlayerInfo(const QJsonObject &obj);
 QueueItem parseQueueItem(const QJsonObject &obj);
 QueueInfo parseQueueInfo(const QJsonObject &obj);
 
+/** @brief Converts MediaItem into a QVariantMap for QML repeaters/detail views. */
 QVariantMap mediaItemToVariantMap(const MediaItem &item);
 QVariantList mediaItemsToVariantList(const QVector<MediaItem> &items);
 QString formatDuration(double seconds);
+
+/** @brief Maps logical mediaType ("artist", "album", ...) to MA's RPC list endpoint. */
 QString mediaTypeEndpoint(const QString &mediaType);
 
 } // namespace MaJson

@@ -32,11 +32,14 @@
 int main(int argc, char *argv[])
 {
     // Match [X-Sailjail] OrganizationName and ApplicationName in .desktop before
-    // any QStandardPaths or Sailfish.Secrets calls.
+    // any QStandardPaths or Sailfish.Secrets calls. If these drift by even one
+    // character, Sailjail silently sends config/cache/secrets to limbo.
     QCoreApplication::setOrganizationName(QStringLiteral("org.musicassistant"));
     QCoreApplication::setApplicationName(QStringLiteral("harbour-music-assistant"));
     QCoreApplication::setApplicationVersion(QStringLiteral(APP_VERSION));
 
+    // Expose C++ enums/singletons as uncreatable QML types so QML gets typed
+    // properties and enum constants without trying to instantiate a second controller.
     qmlRegisterUncreatableType<ma::IMaTransport>("harbour.musicassistant", 1, 0, "IMaTransport",
                                                  QStringLiteral("Enum container"));
     qmlRegisterUncreatableType<ma::MaClient>("harbour.musicassistant", 1, 0, "MaClient",
@@ -67,7 +70,8 @@ int main(int argc, char *argv[])
     ma::AppController controller;
     std::unique_ptr<QQuickView> view(SailfishApp::createView());
 
-    // QQmlEngine takes ownership of MaImageProvider.
+    // QQmlEngine takes ownership of MaImageProvider; clear our back-pointer
+    // before the engine dies so AppController never pokes a dangling provider.
     auto *imageProvider = new ma::MaImageProvider(controller.httpClient());
     controller.setImageProvider(imageProvider);
     QObject::connect(view->engine(), &QObject::destroyed, &controller, [&controller]() {
@@ -79,6 +83,8 @@ int main(int argc, char *argv[])
     view->setSource(SailfishApp::pathToMainQml());
     view->show();
 
+    // Kick off saved-credential lookup & LAN discovery after QML is wired up
+    // so early status/TLS signals already have listeners.
     controller.initialize();
 
     return app->exec();

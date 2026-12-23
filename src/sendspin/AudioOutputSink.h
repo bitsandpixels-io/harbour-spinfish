@@ -57,13 +57,19 @@ public:
                     QObject *parent = nullptr);
     ~AudioOutputSink() override;
 
+    /** @brief Probes whether 32-bit S32LE output is supported (PulseAudio on Sailfish hates packed 24-bit). */
     static int negotiateOutputBits(int sampleRate, int channels, int requestedBits);
     bool supports32Bit() const;
 
 public slots:
+    /** @brief Probes default PulseAudio sink for 32-bit PCM support (run on Thread 3). */
     void probeCapabilities();
     int negotiateOutputBitsForStream(int sampleRate, int channels, int requestedBits);
+
+    /** @brief Stops any active stream and opens QAudioOutput with pull-mode JitterIODevice. */
     void startStream(int sampleRate, int channels, int outputBits, int bufferMs);
+
+    /** @brief Cleanly stops QAudioOutput without tripping the ohm interruption signal. */
     void stopStream();
     void setVolume(double linearVolume);
     void setMuted(bool muted);

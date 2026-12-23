@@ -85,8 +85,11 @@ void SettingsStore::clearAllTrustedCerts()
 
 QString SettingsStore::clientId()
 {
+    // Generate and freeze a persistent UUID once so the MA server recognizes
+    // this phone as the same Sendspin player instead of spawning clones on reboot.
     QString id = m_settings.value(QString::fromLatin1(kClientIdKey)).toString();
     if (id.isEmpty()) {
+        // Qt 5.6 lacks QUuid::WithoutBraces, so strip the curly braces manually.
         id = QUuid::createUuid().toString();
         id.remove(QLatin1Char('{'));
         id.remove(QLatin1Char('}'));

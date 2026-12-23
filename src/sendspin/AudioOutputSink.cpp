@@ -42,6 +42,8 @@ qint64 JitterIODevice::readData(char *data, qint64 maxlen)
         return maxlen;
     }
 
+    // Compute hardware/PulseAudio queued latency from bufferSize - bytesFree instead of
+    // QAudioOutput::processedUSecs(), which drifts badly on Qt 5.6 PulseAudio backends.
     int64_t outputLatencyUs = 0;
     if (m_output && m_bytesPerSecond > 0) {
         const int bufSz = m_output->bufferSize();
@@ -262,6 +264,9 @@ void AudioOutputSink::onAudioStateChanged(QAudio::State state)
         m_suspendDebounceTimer.stop();
         return;
     }
+    // Note: Sailfish PulseAudio/ohm can bounce briefly through SuspendedState during
+    // route switches (e.g., speaker -> BT); debounce 400ms before treating it as a
+    // real interruption like an incoming phone call or alarm.
     if (state == QAudio::SuspendedState) {
         if (m_hasBeenActive && !m_suspendDebounceTimer.isActive()) {
             m_suspendDebounceTimer.start();

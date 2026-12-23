@@ -33,12 +33,21 @@ public:
     ~DirectWsTransport() override;
 
     ConnectionState state() const override;
+
+    /** @brief Opens a WebSocket to ws(s)://host:port/ws with automatic reconnect. */
     void connectToServer(const QUrl &wsUrl) override;
+
+    /** @brief Intentionally closes the socket and stops any pending reconnect timer. */
     void disconnectFromServer() override;
+
+    /** @brief Stops reconnect attempts permanently until next explicit connectToServer() (used on auth failure). */
     void haltReconnect() override;
+
+    /** @brief Sends a JSON-RPC text frame if connected. */
     void sendTextMessage(const QString &message) override;
 
 public slots:
+    /** @brief Triggers an immediate reconnect when the OS network comes back online. */
     void onOnlineStateChanged(bool isOnline);
 
 private slots:

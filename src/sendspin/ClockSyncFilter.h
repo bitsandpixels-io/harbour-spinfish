@@ -17,7 +17,10 @@ class ClockSyncFilter
 public:
     ClockSyncFilter();
 
+    /** @brief Clears RTT history and clock regression (call on disconnect or network handoff). */
     void reset();
+
+    /** @brief Monotonic local timestamp in microseconds. */
     int64_t nowLocalUs() const;
 
     /**
@@ -39,7 +42,10 @@ public:
     int64_t offsetUs() const;
     double driftPpm() const;
 
+    /** @brief Maps a Sendspin server timestamp (us) into the local monotonic clock domain. */
     int64_t serverToLocalUs(int64_t serverTsUs) const;
+
+    /** @brief Inverse mapping from local monotonic time (us) to server clock (us). */
     int64_t localToServerUs(int64_t localTsUs) const;
 
 private:

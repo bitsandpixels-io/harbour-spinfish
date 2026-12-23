@@ -53,7 +53,10 @@ public:
     bool loading() const;
     QString errorText() const;
 
+    /** @brief Fetches item metadata plus sub-collections (artist albums/tracks, album/playlist tracks). */
     Q_INVOKABLE void reload();
+
+    /** @brief Collects URIs of all loaded tracks for Play/Enqueue All actions. */
     Q_INVOKABLE QStringList allTrackUris() const;
 
 signals:

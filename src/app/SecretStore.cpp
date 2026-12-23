@@ -42,6 +42,8 @@ void SecretStore::ensureCollection(BoolCallback callback)
         return;
     }
 
+    // Coalesce concurrent callers (e.g., Sendspin saving 4 direct keys at once)
+    // so we only issue a single CreateCollectionRequest to sailfishsecretsd.
     m_pendingCollectionCallbacks.append(std::move(callback));
     if (m_creatingCollection) {
         return;
@@ -137,6 +139,8 @@ void SecretStore::storeSecretInternal(const QString &key,
             callback(true, QString());
             return;
         }
+        // Sailfish Secrets refuses to overwrite an existing key in-place, so
+        // delete-then-recreate is the canonical "upsert" dance here.
         if (retryAfterDelete && res.errorCode() == Result::SecretAlreadyExistsError) {
             guard->deleteSecret(key, [guard, key, value, callback](bool delOk, const QString &delErr) {
                 if (!guard) {
@@ -181,6 +185,7 @@ void SecretStore::loadSecret(const QString &key, ReadCallback callback)
             callback(data, true, QString());
             return;
         }
+        // Missing secret/collection on first launch isn't an error—just "logged out".
         if (res.errorCode() == Result::InvalidSecretError
             || res.errorCode() == Result::InvalidSecretIdentifierError
             || res.errorCode() == Result::InvalidCollectionError) {

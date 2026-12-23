@@ -137,6 +137,8 @@ void MdnsDiscovery::startDiscovery()
 
     m_unicastFallback = false;
     m_queryTick = 0;
+    // Prefer binding UDP 5353 with ShareAddress so we play nicely with avahi-daemon;
+    // if Sailjail or port contention blocks 5353, fall back to an ephemeral port + QU bit.
     bool bound = m_socket->bind(QHostAddress::AnyIPv4,
                                 kMdnsPort,
                                 QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint);
@@ -385,6 +387,8 @@ bool MdnsDiscovery::readDnsName(const QByteArray &packet, int &offset, QString &
             return true;
         }
         if ((len & 0xC0) == 0xC0) {
+            // DNS compression pointer (RFC 1035): cap pointer hops at 16 so a
+            // malicious/corrupt pointer loop can't spin the UI thread forever.
             if (pos + 1 >= packet.size() || ++jumps > 16) {
                 return false;
             }
@@ -661,6 +665,8 @@ void MdnsDiscovery::rebuildServerList()
         return a.normUrl < b.normUrl;
     });
 
+    // Deduplicate servers that advertise both _mass._tcp and _sendspin-server._tcp
+    // (or multiple NICs) by URL, server_id, and host so the list isn't full of twins.
     QSet<QString> seenUrls;
     QSet<QString> seenServerIds;
     QSet<QString> seenMassHosts;

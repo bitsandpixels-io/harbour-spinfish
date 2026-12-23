@@ -200,6 +200,8 @@ void LibraryListModel::setSearchQuery(const QString &query)
     if (m_searchQuery == query) {
         return;
     }
+    // Debounce search text typing (250ms) so QML SearchField keystrokes don't fire
+    // an RPC query on every single letter.
     m_searchQuery = query;
     emit searchQueryChanged();
     scheduleReload(250);
@@ -223,6 +225,8 @@ QString LibraryListModel::errorText() const
 void LibraryListModel::reload()
 {
     m_reloadTimer.stop();
+    // Generation counter invalidates in-flight RPC replies from an earlier filter/sort
+    // so slow responses can't stomp newer results.
     ++m_generation;
     m_hasMore = false;
     setErrorText(QString());

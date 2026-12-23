@@ -52,6 +52,7 @@ public:
     explicit WebRtcSession(SettingsStore *settings, QObject *parent = nullptr);
     ~WebRtcSession() override;
 
+    /** @brief Overrides the signaling WebSocket URL (mainly for tests or custom signaling). */
     void setSignalingUrl(const QUrl &url);
     QUrl signalingUrl() const;
 
@@ -59,23 +60,38 @@ public:
     QString remoteId() const;
     bool isSendspinChannelOpen() const;
 
+    /** @brief Connects to signaling and negotiates a DTLS-pinned PeerConnection + "ma-api" DataChannel. */
     void connectToRemote(const QString &remoteId);
+
+    /** @brief Reuses an existing "ma-api" channel if open, or connects and invokes @p callback when ready. */
     void ensureApiConnected(const QString &remoteId, ConnectCallback callback);
+
+    /** @brief Tears down signaling, PeerConnection, and all DataChannels intentionally. */
     void disconnectFromRemote();
+
+    /** @brief Stops reconnect retries after fatal auth or DTLS fingerprint mismatch. */
     void haltReconnect();
 
+    /** @brief Sends a JSON-RPC message over "ma-api", chunking automatically if needed. */
     void sendApiTextMessage(const QString &message);
+
+    /**
+     * @brief Proxies an HTTP GET request over the dedicated "http_proxy" DataChannel
+     *        (falling back to "ma-api" if "http_proxy" hasn't opened yet).
+     */
     void sendHttpRequest(const QString &method,
                          const QString &path,
                          const QMap<QString, QString> &headers,
                          HttpProxyCallback callback);
 
+    /** @brief Opens the "sendspin" DataChannel on the active PeerConnection for local audio. */
     void openSendspinChannel();
     void closeSendspinChannel();
     void sendSendspinText(const QString &json);
     void sendSendspinBinary(const QByteArray &data);
 
 public slots:
+    /** @brief Re-initiates WebRTC signaling when connectivity returns after a drop. */
     void onOnlineStateChanged(bool isOnline);
 
 signals:

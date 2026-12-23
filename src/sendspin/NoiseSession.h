@@ -36,10 +36,16 @@ public:
     NoiseSession() = default;
     ~NoiseSession();
 
+    /** @brief Generates a fresh X25519 static keypair for Direct Sendspin pairing. */
     static bool generateStaticKeyPair(QByteArray &privateKeyOut, QByteArray &publicKeyOut);
+
+    /** @brief Default zeroed 32-byte PSK used when no custom PSK was configured. */
     static QByteArray defaultSentinelPsk();
+
+    /** @brief Securely wipes all private keys, PSK, and cipher keys via OPENSSL_cleanse. */
     void clearSecrets();
 
+    /** @brief Initializes Noise_KKpsk2 state with local static keys, server public key, and PSK. */
     bool initialize(Role role,
                     CipherSuite suite,
                     const QByteArray &localStaticPriv,
@@ -48,16 +54,21 @@ public:
                     const QByteArray &psk,
                     const QByteArray &prologue = QByteArray());
 
+    /** @brief Initiator step 1 (-> e, es, ss). */
     bool createHandshakeMessage1(const QByteArray &payload, QByteArray &messageOut, QString *errorOut = nullptr);
     bool processHandshakeMessage1(const QByteArray &message, QByteArray &payloadOut, QString *errorOut = nullptr);
 
+    /** @brief Responder step 2 (<- e, ee, se, psk), completing the handshake via split(). */
     bool createHandshakeMessage2(const QByteArray &payload, QByteArray &messageOut, QString *errorOut = nullptr);
     bool processHandshakeMessage2(const QByteArray &message, QByteArray &payloadOut, QString *errorOut = nullptr);
 
     bool isHandshakeComplete() const;
     QByteArray handshakeHash() const;
 
+    /** @brief AEAD-encrypts an outbound Noise transport frame with monotonic nonce. */
     bool encryptTransport(const QByteArray &plaintext, QByteArray &ciphertextOut, QString *errorOut = nullptr);
+
+    /** @brief AEAD-decrypts an inbound Noise transport frame. */
     bool decryptTransport(const QByteArray &ciphertext, QByteArray &plaintextOut, QString *errorOut = nullptr);
 
 private:

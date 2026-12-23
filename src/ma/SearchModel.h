@@ -49,7 +49,10 @@ public:
     bool loading() const;
     QString errorText() const;
 
+    /** @brief Runs unified music/search immediately across all 7 media types. */
     Q_INVOKABLE void searchNow();
+
+    /** @brief Cancels pending debounced search and clears all result lists. */
     Q_INVOKABLE void clear();
 
 signals:

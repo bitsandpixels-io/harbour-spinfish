@@ -58,7 +58,10 @@ public:
                           QObject *parent = nullptr);
     ~MprisAdapter() override;
 
+    /** @brief Binds MaImageProvider so lockscreen artUrl points at cached local file:// art. */
     void setImageProvider(MaImageProvider *provider);
+
+    /** @brief Picks the local Sendspin player when enabled, else the UI-selected active player. */
     QString targetPlayerId() const;
 
     int playbackStatus() const;
@@ -81,6 +84,7 @@ public:
     QString artUrl() const;
     QString trackId() const;
 
+    /** @brief MPRIS transport/metadata command handlers forwarded from Amber.Mpris 1.0 in QML. */
     Q_INVOKABLE void handlePlay();
     Q_INVOKABLE void handlePause();
     Q_INVOKABLE void handlePlayPause();

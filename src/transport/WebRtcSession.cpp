@@ -112,6 +112,8 @@ WebRtcSession::~WebRtcSession()
 {
     m_reconnectTimer.stop();
     m_connectTimer.stop();
+    // Bump generation & reset libdatachannel callbacks BEFORE member teardown so
+    // background ICE/SCTP threads can't fire into a half-destroyed WebRtcSession.
     ++m_generation;
     teardownPeerConnection(false, QString());
     if (m_signalingWs) {
@@ -277,6 +279,8 @@ void WebRtcSession::sendHttpRequest(const QString &method,
         return;
     }
 
+    // Prefer the dedicated binary "http_proxy" channel once open so large cover art
+    // blobs don't head-of-line-block JSON RPC traffic on "ma-api".
     std::shared_ptr<rtc::DataChannel> channel;
     bool onProxyChannel = false;
     if (m_httpProxyChannel && m_httpProxyChannel->isOpen()) {
@@ -724,6 +728,10 @@ void WebRtcSession::createPeerConnection(const QJsonArray &iceServersJson)
     QPointer<WebRtcSession> guard(this);
     const quint64 gen = m_generation;
 
+    // Gotcha: all libdatachannel callbacks fire on its internal thread pool.
+    // Never touch Qt objects directly inside them—marshal to our thread via
+    // QMetaObject::invokeMethod(..., Qt::QueuedConnection) (Qt 5.6 string syntax)
+    // and check `m_generation` to ignore stale events from torn-down attempts.
     m_pc->onLocalDescription([guard, gen](rtc::Description desc) {
         if (!guard) {
             return;
@@ -944,6 +952,8 @@ void WebRtcSession::handleSignalingAnswer(const QString &sdp, const QString &typ
     }
     QString sanitizedSdp;
     QString verifyErr;
+    // Security gate: verify the remote DTLS SHA-256 fingerprint matches our Remote ID
+    // *before* handing the SDP to libdatachannel—this blocks MITM/signaling swaps early.
     if (!WebRtcUtils::verifyAndSanitizeSdp(sdp, m_remoteId, &sanitizedSdp, &verifyErr)) {
         m_connectTimer.stop();
         m_reconnectHalted = true;
@@ -1082,6 +1092,9 @@ void WebRtcSession::onApiChannelMessage(quint64 gen, const QString &data)
             handleApiHttpProxyResponse(obj);
             return;
         }
+        // Server sends schema_version either top-level (unsolicited ServerInfoMessage)
+        // or nested inside result (reply to server/info). Either means we're ready
+        // to spin up the dedicated http_proxy channel.
         if (obj.contains(QStringLiteral("schema_version"))
             || obj.value(QStringLiteral("result")).toObject().contains(QStringLiteral("schema_version"))) {
             maybeOpenHttpProxyChannel();
@@ -1215,6 +1228,8 @@ void WebRtcSession::onHttpProxyChannelText(quint64 gen, const QString &data)
         return;
     }
 
+    // Protocol note: gateway.py holds a per-response send lock on http_proxy and streams
+    // one JSON header followed immediately by raw binary chunks totaling `expectedSize` bytes.
     m_pendingProxyBody.reset(new PendingProxyBody());
     m_pendingProxyBody->id = reqId;
     m_pendingProxyBody->status = obj.value(QStringLiteral("status")).toInt();

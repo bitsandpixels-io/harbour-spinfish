@@ -442,6 +442,8 @@ QString PlayerListModel::resolveLeaderPlayerId(const QString &playerId) const
     if (playerId.isEmpty()) {
         return QString();
     }
+    // Synced players delegate queue ownership to their group leader. Cap hops at 4
+    // so a cyclic server payload can't trap us in an endless loop.
     QString currentId = playerId;
     for (int hop = 0; hop < 4; ++hop) {
         const PlayerInfo *p = findPlayer(currentId);
@@ -466,6 +468,8 @@ QString PlayerListModel::resolveQueueIdForPlayer(const QString &playerId) const
     if (playerId.isEmpty()) {
         return QString();
     }
+    // A player's active queue may be an external source/group queue rather than
+    // playerId itself—check activeSource and currentMedia.queueId before falling back.
     const QString leaderId = resolveLeaderPlayerId(playerId);
     const PlayerInfo *leader = findPlayer(leaderId);
     if (leader) {
@@ -1005,6 +1009,8 @@ void PlayerListModel::onPlayerUpdated(const QJsonObject &obj)
     updateElapsedTracking(p.playerId, p.elapsedTime, p.playbackState);
     const QString prevQueue = activeQueueId();
     const int idx = findPlayerIndex(p.playerId);
+    // Keep rows stable while reordering on availability/name changes using beginMoveRows
+    // instead of a full reset so QML delegates don't lose scroll position or menus.
     if (idx >= 0) {
         const bool orderAffected = (m_players[idx].available != p.available
                                     || m_players[idx].name != p.name);
@@ -1235,6 +1241,9 @@ void PlayerListModel::emitActiveStateChanges(const QString &previousQueueId)
         updateTickTimerState();
     }
 
+    // Diff against the previous ActiveStateSnapshot so we only emit activePlayerChanged /
+    // activeMediaChanged when relevant fields actually change—otherwise 1Hz progress
+    // ticks would cause unnecessary QML re-layouts and MPRIS churn.
     ActiveStateSnapshot next;
     next.playerId = activePlayerId();
     next.queueId = activeQueueId();
@@ -1328,6 +1337,8 @@ void PlayerListModel::sendSimplePlayerCmd(const QString &cmd, const QString &pla
     if (!m_client) {
         return;
     }
+    // A player's active queue may be an external source/group queue rather than
+    // playerId itself—check activeSource and currentMedia.queueId before falling back.
     const QString leaderId = resolveLeaderPlayerId(playerId);
     if (leaderId.isEmpty()) {
         return;

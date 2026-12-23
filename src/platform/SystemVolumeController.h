@@ -22,6 +22,7 @@ public:
     explicit SystemVolumeController(QObject *parent = nullptr);
     ~SystemVolumeController() override;
 
+    /** @brief Connects to PulseAudio's peer D-Bus socket, queries StepCount, and subscribes to StepsUpdated. */
     void initialize();
 
     bool isAvailable() const;
@@ -29,8 +30,10 @@ public:
     uint stepCount() const;
     uint currentStep() const;
 
+    /** @brief Writes a 0..100% volume target to com.Meego.MainVolume2.CurrentStep. */
     void setVolumePercent(int percent);
 
+    /** @brief Converts discrete PulseAudio steps [0..stepCount-1] <-> percentage [0..100]. */
     static int stepToPercent(uint step, uint stepCount);
     static uint percentToStep(int percent, uint stepCount);
 

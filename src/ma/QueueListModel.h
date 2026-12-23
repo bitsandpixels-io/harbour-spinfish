@@ -58,6 +58,7 @@ public:
     int count() const;
     QString errorText() const;
 
+    /** @brief Reloads page 0 of player_queues/items for the current active queue. */
     Q_INVOKABLE void reload();
 
 signals:

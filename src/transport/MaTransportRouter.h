@@ -21,11 +21,14 @@ public:
                       QObject *parent = nullptr);
 
     ConnectionState state() const override;
+
+    /** @brief Routes webrtc:// URLs to WebRtcSession and ws(s):// URLs to DirectWsTransport. */
     void connectToServer(const QUrl &url) override;
     void disconnectFromServer() override;
     void haltReconnect() override;
     void sendTextMessage(const QString &message) override;
 
+    /** @brief True when the active RPC link is running over a WebRTC DataChannel. */
     bool isWebRtcActive() const;
 
 private:

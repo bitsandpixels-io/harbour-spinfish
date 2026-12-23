@@ -29,6 +29,10 @@ class WebRtcSession;
 
 /**
  * @brief Top-level application controller exposed to Sailfish Silica QML.
+ *
+ * Owns the transport stack, API client, models, Sendspin audio player, and
+ * Sailfish platform adapters, acting as the single orchestration hub so QML
+ * pages never juggle sockets or credentials directly.
  */
 class AppController : public QObject
 {
@@ -64,6 +68,7 @@ public:
     explicit AppController(QObject *parent = nullptr);
     ~AppController() override;
 
+    /** @brief Attaches the QML-owned artwork provider (nullptr when engine tears down). */
     void setImageProvider(MaImageProvider *provider);
     MaHttpClient *httpClient() const;
     MaClient *maClient() const;
@@ -103,24 +108,49 @@ public:
     QString pendingTlsSubject() const;
     QString pendingTlsErrorSummary() const;
 
+    /** @brief Starts mDNS discovery and attempts auto-login from saved Sailfish Secrets. */
     Q_INVOKABLE void initialize();
+
+    /** @brief Signs in with username/password over HTTP(S) (/auth/login) or WebRTC RPC (auth/login). */
     Q_INVOKABLE void connectWithCredentials(const QString &rawUrl,
                                               const QString &username,
                                               const QString &password);
+
+    /** @brief Connects directly using a pre-generated Music Assistant Long-Lived Access Token. */
     Q_INVOKABLE void connectWithToken(const QString &rawUrl, const QString &token);
+
+    /** @brief Pins the pending untrusted TLS certificate fingerprint and retries the interrupted action. */
     Q_INVOKABLE void trustPendingCertificate();
+
+    /** @brief Drops any queued TLS prompts and scrubs pending login secrets after user rejection. */
     Q_INVOKABLE void rejectPendingCertificate();
+
+    /** @brief Tears down API/Sendspin sessions, wipes saved credentials, and returns to ConnectPage. */
     Q_INVOKABLE void disconnectAndLogout();
+
+    /** @brief Builds an `image://ma/...` URL for QML Image elements. */
     Q_INVOKABLE QString artworkImageSource(const QString &imageKey) const;
+
+    /** @brief Returns a `file://` path if the artwork is already cached on disk (used by MPRIS). */
     Q_INVOKABLE QString cachedArtworkFileUrl(const QString &imageKey) const;
     Q_INVOKABLE qint64 artworkCacheBytes() const;
+
+    /** @brief Computes artwork disk cache usage asynchronously on the global thread pool. */
     Q_INVOKABLE void refreshArtworkCacheBytes();
+
+    /** @brief Deletes all cached artwork files from disk. */
     Q_INVOKABLE void clearArtworkCache();
+
+    /** @brief Removes all user-pinned TLS certificate fingerprints. */
     Q_INVOKABLE void clearTrustedCertificates();
+
+    /** @brief Returns true for plain `http://` targeting a non-RFC1918/non-local host (cue the nag dialog). */
     Q_INVOKABLE bool isCleartextRemoteUrl(const QString &rawUrl) const;
     Q_INVOKABLE bool isValidRemoteId(const QString &raw) const;
     Q_INVOKABLE QString makeWebRtcUrl(const QString &remoteId) const;
     Q_INVOKABLE bool isWebRtcUrl(const QString &rawUrl) const;
+
+    /** @brief Adds or removes a media item from Music Assistant favorites. */
     Q_INVOKABLE void toggleFavorite(const QString &uri,
                                     const QString &mediaType,
                                     const QString &libraryItemId,
@@ -128,6 +158,12 @@ public:
                                     bool currentlyFavorite);
     Q_INVOKABLE QString formatDuration(double seconds) const;
 
+    /**
+     * @brief Normalizes user input into an http(s):// or webrtc:// URL.
+     *
+     * Bare hosts default to http://; ws/wss schemes map to http/https; valid
+     * 26-char Remote IDs or ma-remote:// inputs canonicalize to webrtc://<id>.
+     */
     static QUrl normalizeServerUrl(const QString &rawUrl);
 
 signals:

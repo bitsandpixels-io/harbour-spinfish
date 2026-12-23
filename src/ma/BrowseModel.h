@@ -56,6 +56,7 @@ public:
     int count() const;
     QString errorText() const;
 
+    /** @brief Fetches directory/provider entries for @p path via music/browse. */
     Q_INVOKABLE void reload();
 
 signals:

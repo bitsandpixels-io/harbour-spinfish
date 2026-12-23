@@ -52,6 +52,8 @@ private:
 
 void scrubQString(QString &s)
 {
+    // Scrub sensitive strings in-place before freeing; QString::clear() alone
+    // can leave plaintext passwords sitting in heap memory until reused.
     s.fill(QChar(0));
     s.clear();
 }
@@ -76,6 +78,8 @@ AppController::AppController(QObject *parent)
     , m_keepAlive(new KeepAliveManager(this))
     , m_bluetoothMonitor(new BluetoothMonitor(m_settings.get(), m_sendspinPlayer.get(), this))
 {
+    // Give both HTTP and Sendspin access to the shared WebRTC PeerConnection
+    // so remote artwork and audio ride along without opening extra connections.
     m_httpClient->setWebRtcSession(m_webrtcSession.get());
     m_sendspinPlayer->setWebRtcSession(m_webrtcSession.get());
 
@@ -97,6 +101,7 @@ AppController::AppController(QObject *parent)
     });
     connect(m_sendspinPlayer.get(), &SendspinPlayer::interruptedBySystem,
             m_mprisAdapter.get(), &MprisAdapter::handlePause);
+    // Keep Sendspin local volume aligned with whatever the user sees in the UI.
     connect(m_sendspinPlayer.get(), &SendspinPlayer::localVolumeSyncRequested,
             this, [this](int volumePercent) {
         const QString localId = m_playerModel->localPlayerId();
@@ -343,6 +348,8 @@ QUrl AppController::normalizeServerUrl(const QString &rawUrl)
     if (trimmed.isEmpty()) {
         return QUrl();
     }
+    // Check Remote ID / webrtc:// before assuming http://, otherwise a bare
+    // 26-char Remote ID would turn into http://<remoteId> and puzzle everyone.
     if (WebRtcUtils::isWebRtcUrlString(trimmed)) {
         return WebRtcUtils::makeWebRtcUrl(trimmed);
     }
@@ -354,6 +361,7 @@ QUrl AppController::normalizeServerUrl(const QString &rawUrl)
         trimmed.prepend(QStringLiteral("http://"));
     }
     QUrl url(trimmed);
+    // Reject embedded user:pass@ credentials so they never leak into logs or QSettings.
     if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty()) {
         return QUrl();
     }
@@ -486,6 +494,9 @@ void AppController::connectWithCredentials(const QString &rawUrl,
     scrubQString(m_pendingRetryToken);
 
     if (WebRtcUtils::isWebRtcUrl(baseUrl)) {
+        // WebRTC connections have no direct HTTP origin for POST /auth/login, and
+        // gateway.py's http-proxy-request doesn't forward POST bodies—so we log in
+        // directly over the ma-api DataChannel via the "auth/login" RPC command.
         m_persistPendingToken = true;
         m_settings->setServerUrl(baseUrl.toString());
         if (m_imageProvider) {
@@ -503,6 +514,8 @@ void AppController::connectWithCredentials(const QString &rawUrl,
             return;
         }
         if (!error.isEmpty()) {
+            // Keep pending secrets around if we paused for a TLS trust prompt so
+            // trustPendingCertificate() can seamlessly retry without re-typing passwords.
             if (guard->m_pendingTlsHostPort.isEmpty()) {
                 guard->clearPendingSecrets();
             }
@@ -813,6 +826,8 @@ void AppController::onAuthenticated(const QJsonObject &serverInfo)
         m_connected = true;
         emit connectedChanged();
     }
+    // Always refresh imageProvider with the authenticated token (needed when
+    // WebRTC connectAndLogin obtains the token after startWsConnection was skipped).
     if (m_imageProvider) {
         m_imageProvider->setServerConfig(m_maClient->serverBaseUrl(), m_maClient->accessToken());
     }
@@ -852,6 +867,8 @@ void AppController::onUntrustedTls(const QString &hostPort,
                                    const QString &subjectInfo,
                                    const QString &errorSummary)
 {
+    // HTTP, MA WS, and Sendspin WS can all hit the same self-signed proxy at once;
+    // deduplicate and queue prompts instead of burying the user in dialogs.
     if (!m_pendingTlsHostPort.isEmpty()) {
         if (m_pendingTlsHostPort == hostPort) {
             return;

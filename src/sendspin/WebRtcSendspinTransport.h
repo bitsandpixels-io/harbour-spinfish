@@ -27,6 +27,8 @@ public:
     ~WebRtcSendspinTransport() override;
 
     State state() const override;
+
+    /** @brief Requests the "sendspin" DataChannel on WebRtcSession and authenticates with MA token. */
     void connectToEndpoint(const QUrl &url,
                            const QString &authToken,
                            Mode mode) override;

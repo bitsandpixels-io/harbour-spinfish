@@ -35,6 +35,7 @@ public:
     bool loading() const;
     QString errorText() const;
 
+    /** @brief Concurrently loads recently_played_items, in_progress_items, and recommendations. */
     Q_INVOKABLE void reload();
 
 signals:
