@@ -740,10 +740,6 @@ WantedBy=graphical.target
             "mcetool --unblank-screen --set-tklock-mode=unlocked --tklock-close >/dev/null",
         )
         time.sleep(0.25)
-        # Swipe up from bottom lockscreen bar to reach launcher/home if lockscreen is up.
-        geom = self.geometry()
-        self.swipe(geom["width"] // 2, geom["height"] - 120, geom["width"] // 2, geom["height"] // 3, duration_ms=250)
-        time.sleep(0.4)
 
     def keep_awake(self, enabled: bool) -> None:
         self.ensure_running()

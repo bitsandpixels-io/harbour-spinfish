@@ -95,6 +95,18 @@ Use [`scripts/sfdk-ui.sh`](scripts/sfdk-ui.sh) (CLI) or [`scripts/sfdk_ui.py`](s
 ./scripts/sfdk-ui.sh status
 ```
 
+#### Automated UI E2E Test Cases ([`tests/ui/test_playback_flow.py`](tests/ui/test_playback_flow.py))
+
+Covers selecting the `"Sailfish OS"` active player, opening a playlist, starting playback, pausing playback, replacing the playback queue with another playlist, UI responsiveness (visual screenshot diffs), and zero crashes/warnings/errors in `journalctl`:
+
+```bash
+# Run automated UI E2E test suite (use --setup on first run)
+./scripts/sfdk-test-ui.sh
+
+# Optional: supply login credentials if Sailfish Secrets is locked after emulator reboot
+MA_SERVER_URL=http://192.168.0.82:8095 MA_USERNAME=<user> MA_PASSWORD=<pass> ./scripts/sfdk-test-ui.sh
+```
+
 ## Version Management
 
 The single source of truth for the application version is [`VERSION`](VERSION). CMake reads `VERSION` at configure time to generate `AppVersion.h` for C++ (`QCoreApplication::applicationVersion()`, HTTP `User-Agent`, and Sendspin `software_version`).
