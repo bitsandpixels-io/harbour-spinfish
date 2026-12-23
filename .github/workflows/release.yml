@@ -139,11 +139,15 @@ jobs:
           done
 
       - name: Sign RPM packages with GnuPG (if configured)
-        if: ${{ secrets.RPM_GPG_PRIVATE_KEY != '' }}
         env:
           RPM_GPG_PRIVATE_KEY: ${{ secrets.RPM_GPG_PRIVATE_KEY }}
           RPM_GPG_PASSPHRASE: ${{ secrets.RPM_GPG_PASSPHRASE }}
         run: |
+          if [[ -z "${RPM_GPG_PRIVATE_KEY}" ]]; then
+            echo "RPM_GPG_PRIVATE_KEY secret is not configured; skipping RPM GPG signing."
+            exit 0
+          fi
+
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends rpm gnupg2
 
