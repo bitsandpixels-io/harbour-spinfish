@@ -81,6 +81,9 @@ QUrl MaClient::buildWebSocketUrl(const QUrl &baseUrl)
     }
     QUrl wsUrl = baseUrl;
     const QString scheme = wsUrl.scheme().toLower();
+    if (scheme == QLatin1String("webrtc")) {
+        return wsUrl;
+    }
     if (scheme == QLatin1String("https")) {
         wsUrl.setScheme(QStringLiteral("wss"));
     } else if (scheme == QLatin1String("http") || scheme.isEmpty()) {
@@ -102,6 +105,9 @@ void MaClient::connectAndAuthenticate(const QUrl &baseUrl, const QString &access
     failAllPending(tr("Reconnecting"));
     m_serverBaseUrl = baseUrl;
     m_accessToken = accessToken;
+    m_pendingLoginUser.clear();
+    m_pendingLoginPassword.fill(QChar(0));
+    m_pendingLoginPassword.clear();
     m_schemaVersion = 0;
     m_serverVersion.clear();
     m_serverId.clear();
@@ -124,12 +130,51 @@ void MaClient::connectAndAuthenticate(const QUrl &baseUrl, const QString &access
     m_transport->connectToServer(wsUrl);
 }
 
+void MaClient::connectAndLogin(const QUrl &baseUrl,
+                               const QString &username,
+                               const QString &password)
+{
+    failAllPending(tr("Reconnecting"));
+    m_serverBaseUrl = baseUrl;
+    m_accessToken.fill(QChar(0));
+    m_accessToken.clear();
+    m_pendingLoginUser = username.trimmed();
+    m_pendingLoginPassword = password;
+    m_schemaVersion = 0;
+    m_serverVersion.clear();
+    m_serverId.clear();
+    emit serverInfoChanged();
+    setLastError(QString());
+
+    const QUrl wsUrl = buildWebSocketUrl(baseUrl);
+    if (!wsUrl.isValid()) {
+        m_pendingLoginPassword.fill(QChar(0));
+        m_pendingLoginPassword.clear();
+        setLastError(tr("Invalid Music Assistant server URL"));
+        setState(ClientState::Disconnected);
+        return;
+    }
+    if (!m_transport) {
+        m_pendingLoginPassword.fill(QChar(0));
+        m_pendingLoginPassword.clear();
+        setLastError(tr("Transport is not initialized"));
+        setState(ClientState::Disconnected);
+        return;
+    }
+
+    setState(ClientState::Connecting);
+    m_transport->connectToServer(wsUrl);
+}
+
 void MaClient::disconnectFromServer()
 {
     m_timeoutTimer.stop();
     failAllPending(tr("Disconnected"));
     m_accessToken.fill(QChar(0));
     m_accessToken.clear();
+    m_pendingLoginUser.clear();
+    m_pendingLoginPassword.fill(QChar(0));
+    m_pendingLoginPassword.clear();
     if (m_transport) {
         m_transport->disconnectFromServer();
     }
@@ -202,7 +247,11 @@ void MaClient::onTransportStateChanged(IMaTransport::ConnectionState transportSt
 void MaClient::onTransportConnected()
 {
     setState(ClientState::Authenticating);
-    sendAuthCommand();
+    if (!m_pendingLoginUser.isEmpty()) {
+        sendLoginCommand();
+    } else {
+        sendAuthCommand();
+    }
 }
 
 void MaClient::onTransportDisconnected(const QString &reason)
@@ -221,6 +270,51 @@ void MaClient::onTransportDisconnected(const QString &reason)
 void MaClient::onTransportError(const QString &errorMessage)
 {
     setLastError(errorMessage);
+}
+
+void MaClient::sendLoginCommand()
+{
+    QJsonObject args;
+    args.insert(QStringLiteral("username"), m_pendingLoginUser);
+    args.insert(QStringLiteral("password"), m_pendingLoginPassword);
+    args.insert(QStringLiteral("device_name"), QStringLiteral("harbour-music-assistant"));
+    m_pendingLoginUser.clear();
+    m_pendingLoginPassword.fill(QChar(0));
+    m_pendingLoginPassword.clear();
+
+    sendCommand(QStringLiteral("auth/login"), args, this, [this](const QJsonValue &result, const QString &error) {
+        if (!error.isEmpty()) {
+            if (m_transport) {
+                m_transport->haltReconnect();
+            }
+            setLastError(error);
+            setState(ClientState::AuthFailed);
+            emit authenticationFailed(error);
+            return;
+        }
+
+        const QJsonObject resObj = result.toObject();
+        QString token = resObj.value(QStringLiteral("access_token")).toString();
+        if (token.isEmpty()) {
+            token = resObj.value(QStringLiteral("token")).toString();
+        }
+        const bool explicitFail = resObj.contains(QStringLiteral("success"))
+                                  && !resObj.value(QStringLiteral("success")).toBool(true);
+        const QString errMsg = resObj.value(QStringLiteral("error")).toString();
+        if (explicitFail || !errMsg.isEmpty() || token.isEmpty()) {
+            const QString msg = !errMsg.isEmpty() ? errMsg : tr("Invalid username or password");
+            if (m_transport) {
+                m_transport->haltReconnect();
+            }
+            setLastError(msg);
+            setState(ClientState::AuthFailed);
+            emit authenticationFailed(msg);
+            return;
+        }
+
+        m_accessToken = token;
+        sendAuthCommand();
+    });
 }
 
 void MaClient::sendAuthCommand()

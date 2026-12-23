@@ -19,6 +19,7 @@ constexpr auto kAllow24BitKey = "sendspin/allow24Bit";
 constexpr auto kBufferMsKey = "sendspin/bufferMs";
 constexpr auto kBtSyncOffsetMsKey = "bluetooth/syncOffsetMs";
 constexpr auto kAutoPauseBtKey = "bluetooth/autoPauseOnDisconnect";
+constexpr auto kSignalingUrlKey = "connection/signalingUrl";
 } // namespace
 
 SettingsStore::SettingsStore(QObject *parent)
@@ -183,6 +184,18 @@ bool SettingsStore::autoPauseOnBtDisconnect() const
 void SettingsStore::setAutoPauseOnBtDisconnect(bool enabled)
 {
     m_settings.setValue(QString::fromLatin1(kAutoPauseBtKey), enabled);
+    m_settings.sync();
+}
+
+QString SettingsStore::signalingUrl() const
+{
+    const QString url = m_settings.value(QString::fromLatin1(kSignalingUrlKey)).toString().trimmed();
+    return url.isEmpty() ? QStringLiteral("wss://signaling.music-assistant.io/ws") : url;
+}
+
+void SettingsStore::setSignalingUrl(const QString &url)
+{
+    m_settings.setValue(QString::fromLatin1(kSignalingUrlKey), url.trimmed());
     m_settings.sync();
 }
 

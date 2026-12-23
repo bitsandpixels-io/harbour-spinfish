@@ -5,9 +5,25 @@ Page {
     id: page
 
     property bool tokenAuthMode: false
+    property bool remoteWebRtcMode: false
     property bool cleartextConfirmed: false
 
     allowedOrientations: Orientation.All
+
+    function syncSavedUrl() {
+        var url = appController.serverUrl
+        if (!url || url.length === 0) {
+            return
+        }
+        if (appController.isWebRtcUrl(url)) {
+            remoteWebRtcMode = true
+            if (remoteIdField.text.length === 0) {
+                remoteIdField.text = url.replace(/^webrtc:\/\//i, "").toUpperCase()
+            }
+        } else if (serverUrlField.text.length === 0) {
+            serverUrlField.text = url
+        }
+    }
 
     onStatusChanged: {
         if (status === PageStatus.Active
@@ -18,18 +34,35 @@ Page {
         }
     }
 
+    function activeTargetInput() {
+        if (page.remoteWebRtcMode) {
+            return appController.makeWebRtcUrl(remoteIdField.text)
+        }
+        return serverUrlField.text
+    }
+
+    function hasValidTargetInput() {
+        if (page.remoteWebRtcMode) {
+            return appController.isValidRemoteId(remoteIdField.text)
+        }
+        return serverUrlField.text.length > 0
+    }
+
     function submitConnect() {
-        if (appController.busy || serverUrlField.text.length === 0) {
+        if (appController.busy || !hasValidTargetInput()) {
             return
         }
-        if (appController.isCleartextRemoteUrl(serverUrlField.text) && !cleartextConfirmed) {
+        var targetUrl = activeTargetInput()
+        if (!page.remoteWebRtcMode
+                && appController.isCleartextRemoteUrl(targetUrl)
+                && !cleartextConfirmed) {
             pageStack.push(cleartextWarningDialog)
             return
         }
         if (page.tokenAuthMode) {
-            appController.connectWithToken(serverUrlField.text, tokenField.text)
+            appController.connectWithToken(targetUrl, tokenField.text)
         } else {
-            appController.connectWithCredentials(serverUrlField.text,
+            appController.connectWithCredentials(targetUrl,
                                                  usernameField.text,
                                                  passwordField.text)
         }
@@ -124,6 +157,7 @@ Page {
                     width: column.width
                     height: Theme.itemSizeMedium
                     onClicked: {
+                        page.remoteWebRtcMode = false
                         serverUrlField.text = modelData.url
                     }
 
@@ -156,9 +190,27 @@ Page {
                 text: qsTr("Server & Authentication")
             }
 
+            ComboBox {
+                id: connectionTypeCombo
+                width: parent.width
+                label: qsTr("Connection Type")
+                currentIndex: page.remoteWebRtcMode ? 1 : 0
+                menu: ContextMenu {
+                    MenuItem {
+                        text: qsTr("Direct URL (LAN / HTTPS)")
+                        onClicked: page.remoteWebRtcMode = false
+                    }
+                    MenuItem {
+                        text: qsTr("Remote ID (WebRTC)")
+                        onClicked: page.remoteWebRtcMode = true
+                    }
+                }
+            }
+
             TextField {
                 id: serverUrlField
                 width: parent.width
+                visible: !page.remoteWebRtcMode
                 label: qsTr("Server URL")
                 placeholderText: qsTr("http://192.168.1.10:8095")
                 inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
@@ -166,25 +218,41 @@ Page {
                 EnterKey.iconSource: "image://theme/icon-m-enter-next"
                 EnterKey.onClicked: tokenAuthMode ? tokenField.focus = true : usernameField.focus = true
                 onTextChanged: page.cleartextConfirmed = false
-                Component.onCompleted: {
-                    if (appController.serverUrl.length > 0) {
-                        text = appController.serverUrl
-                    }
-                }
+                Component.onCompleted: page.syncSavedUrl()
                 Connections {
                     target: appController
-                    onServerInfoChanged: {
-                        if (serverUrlField.text.length === 0 && appController.serverUrl.length > 0) {
-                            serverUrlField.text = appController.serverUrl
-                        }
-                    }
+                    onServerInfoChanged: page.syncSavedUrl()
                 }
+            }
+
+            TextField {
+                id: remoteIdField
+                width: parent.width
+                visible: page.remoteWebRtcMode
+                label: qsTr("Remote ID")
+                placeholderText: qsTr("26-character Music Assistant Remote ID")
+                inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                EnterKey.enabled: appController.isValidRemoteId(text)
+                EnterKey.iconSource: "image://theme/icon-m-enter-next"
+                EnterKey.onClicked: tokenAuthMode ? tokenField.focus = true : usernameField.focus = true
             }
 
             Label {
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin
-                visible: serverUrlField.text.length > 0
+                visible: page.remoteWebRtcMode
+                wrapMode: Text.Wrap
+                color: Theme.secondaryColor
+                font.pixelSize: Theme.fontSizeExtraSmall
+                text: qsTr("Connects peer-to-peer via WebRTC (%1) with DTLS certificate pinning from the Remote ID.")
+                      .arg(appController.signalingUrl)
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                visible: !page.remoteWebRtcMode
+                         && serverUrlField.text.length > 0
                          && appController.isCleartextRemoteUrl(serverUrlField.text)
                 wrapMode: Text.Wrap
                 color: Theme.secondaryHighlightColor
@@ -226,7 +294,7 @@ Page {
                 width: parent.width
                 visible: !page.tokenAuthMode
                 label: qsTr("Password")
-                EnterKey.enabled: text.length > 0 && serverUrlField.text.length > 0
+                EnterKey.enabled: text.length > 0 && page.hasValidTargetInput()
                 EnterKey.iconSource: "image://theme/icon-m-enter-accept"
                 EnterKey.onClicked: page.submitConnect()
             }
@@ -237,7 +305,7 @@ Page {
                 visible: page.tokenAuthMode
                 label: qsTr("Access Token")
                 placeholderText: qsTr("Paste token from MA Settings -> Profile")
-                EnterKey.enabled: text.length > 0 && serverUrlField.text.length > 0
+                EnterKey.enabled: text.length > 0 && page.hasValidTargetInput()
                 EnterKey.iconSource: "image://theme/icon-m-enter-accept"
                 EnterKey.onClicked: page.submitConnect()
             }
@@ -266,7 +334,7 @@ Page {
                 id: connectButton
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: appController.busy ? qsTr("Connecting...") : qsTr("Connect")
-                enabled: !appController.busy && serverUrlField.text.length > 0
+                enabled: !appController.busy && page.hasValidTargetInput()
                 onClicked: page.submitConnect()
             }
 

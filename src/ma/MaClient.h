@@ -61,6 +61,9 @@ public:
     QString accessToken() const;
 
     void connectAndAuthenticate(const QUrl &baseUrl, const QString &accessToken);
+    void connectAndLogin(const QUrl &baseUrl,
+                         const QString &username,
+                         const QString &password);
     void disconnectFromServer();
 
     QString sendCommand(const QString &command,
@@ -117,6 +120,7 @@ private:
 
     void setState(ClientState state);
     void setLastError(const QString &error);
+    void sendLoginCommand();
     void sendAuthCommand();
     void sendServerInfoCommand();
     void handleServerInfoObject(const QJsonObject &info);
@@ -126,6 +130,8 @@ private:
     IMaTransport *m_transport = nullptr;
     QUrl m_serverBaseUrl;
     QString m_accessToken;
+    QString m_pendingLoginUser;
+    QString m_pendingLoginPassword;
     ClientState m_state = ClientState::Disconnected;
     int m_schemaVersion = 0;
     QString m_serverVersion;

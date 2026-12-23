@@ -18,6 +18,7 @@ class QNetworkReply;
 namespace ma {
 
 class SettingsStore;
+class WebRtcSession;
 
 /**
  * @brief HTTP client for Music Assistant login (/auth/login) and artwork fetching.
@@ -37,6 +38,8 @@ public:
 
     explicit MaHttpClient(SettingsStore *settings, QObject *parent = nullptr);
     ~MaHttpClient() override;
+
+    void setWebRtcSession(WebRtcSession *session);
 
     void login(const QUrl &baseUrl,
                const QString &username,
@@ -66,6 +69,7 @@ private:
     bool handleSslErrors(QNetworkReply *reply, const QList<QSslError> &errors, bool emitPrompt);
 
     SettingsStore *m_settings = nullptr;
+    WebRtcSession *m_webrtcSession = nullptr;
     std::unique_ptr<QNetworkAccessManager> m_nam;
     QMutex m_mutex;
     quint64 m_nextRequestId = 1;

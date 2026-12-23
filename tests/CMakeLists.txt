@@ -44,7 +44,7 @@ set_tests_properties(tst_models PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=minimal"
 )
 
-foreach(_test_name tst_clocksync tst_jitterbuffer tst_audiodecoder tst_noise tst_platform)
+foreach(_test_name tst_clocksync tst_jitterbuffer tst_audiodecoder tst_noise tst_platform tst_webrtc)
     add_executable(${_test_name}
         ${_test_name}.cpp
     )

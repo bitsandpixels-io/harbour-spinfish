@@ -8,6 +8,9 @@
 #include "sendspin/AudioOutputSink.h"
 #include "sendspin/NoiseSession.h"
 #include "sendspin/SendspinWsTransport.h"
+#include "sendspin/WebRtcSendspinTransport.h"
+#include "transport/WebRtcSession.h"
+#include "transport/WebRtcUtils.h"
 
 #include <opus.h>
 
@@ -148,7 +151,8 @@ SendspinPlayer::SendspinPlayer(SettingsStore *settings,
     , m_settings(settings)
     , m_secrets(secrets)
     , m_systemVolume(new SystemVolumeController(this))
-    , m_transport(new SendspinWsTransport(settings, this))
+    , m_wsTransport(new SendspinWsTransport(settings, this))
+    , m_activeTransport(m_wsTransport.get())
 {
     m_enabled = m_settings ? m_settings->sendspinEnabled() : true;
     const int bufMs = m_settings ? m_settings->bufferMs() : 250;
@@ -190,17 +194,17 @@ SendspinPlayer::SendspinPlayer(SettingsStore *settings,
                                   Q_ARG(double, static_cast<double>(m_volume) / 100.0));
     }
 
-    connect(m_transport.get(), &ISendspinTransport::connected,
+    connect(m_wsTransport.get(), &ISendspinTransport::connected,
             this, &SendspinPlayer::onTransportConnected);
-    connect(m_transport.get(), &ISendspinTransport::disconnected,
+    connect(m_wsTransport.get(), &ISendspinTransport::disconnected,
             this, &SendspinPlayer::onTransportDisconnected);
-    connect(m_transport.get(), &ISendspinTransport::textReceived,
+    connect(m_wsTransport.get(), &ISendspinTransport::textReceived,
             this, &SendspinPlayer::onTransportText);
-    connect(m_transport.get(), &ISendspinTransport::binaryReceived,
+    connect(m_wsTransport.get(), &ISendspinTransport::binaryReceived,
             this, &SendspinPlayer::onTransportBinary);
-    connect(m_transport.get(), &ISendspinTransport::transportError,
+    connect(m_wsTransport.get(), &ISendspinTransport::transportError,
             this, &SendspinPlayer::onTransportError);
-    connect(m_transport.get(), &ISendspinTransport::tlsCertificateUntrusted,
+    connect(m_wsTransport.get(), &ISendspinTransport::tlsCertificateUntrusted,
             this, &SendspinPlayer::tlsCertificateUntrusted);
 
     m_clockTimer.setInterval(250);
@@ -275,6 +279,28 @@ bool SendspinPlayer::hasDirectPairing() const { return m_hasDirectPairing; }
 bool SendspinPlayer::systemVolumeSynced() const { return m_systemVolume && m_systemVolume->isAvailable(); }
 SystemVolumeController *SendspinPlayer::systemVolumeController() const { return m_systemVolume; }
 
+void SendspinPlayer::setWebRtcSession(WebRtcSession *session)
+{
+    if (m_webrtcTransport) {
+        m_webrtcTransport->disconnectFromEndpoint();
+        m_webrtcTransport.reset();
+    }
+    if (!session) {
+        return;
+    }
+    m_webrtcTransport.reset(new WebRtcSendspinTransport(session, this));
+    connect(m_webrtcTransport.get(), &ISendspinTransport::connected,
+            this, &SendspinPlayer::onTransportConnected);
+    connect(m_webrtcTransport.get(), &ISendspinTransport::disconnected,
+            this, &SendspinPlayer::onTransportDisconnected);
+    connect(m_webrtcTransport.get(), &ISendspinTransport::textReceived,
+            this, &SendspinPlayer::onTransportText);
+    connect(m_webrtcTransport.get(), &ISendspinTransport::binaryReceived,
+            this, &SendspinPlayer::onTransportBinary);
+    connect(m_webrtcTransport.get(), &ISendspinTransport::transportError,
+            this, &SendspinPlayer::onTransportError);
+}
+
 void SendspinPlayer::setServerEndpoint(const QUrl &maBaseUrl, const QString &authToken)
 {
     m_maBaseUrl = maBaseUrl;
@@ -296,7 +322,10 @@ void SendspinPlayer::disconnectSession()
     m_maBaseUrl = QUrl();
     m_authToken.fill(QChar(0));
     m_authToken.clear();
-    m_transport->disconnectFromEndpoint();
+    m_wsTransport->disconnectFromEndpoint();
+    if (m_webrtcTransport) {
+        m_webrtcTransport->disconnectFromEndpoint();
+    }
     if (m_connected) {
         m_connected = false;
     }
@@ -334,6 +363,26 @@ void SendspinPlayer::reconnect()
     }
     m_shouldBeConnected = true;
     m_reconnectTimer.stop();
+    if (WebRtcUtils::isWebRtcUrl(m_maBaseUrl)) {
+        if (!m_webrtcTransport) {
+            m_shouldBeConnected = false;
+            const QString msg = tr("WebRTC Sendspin transport is not initialized.");
+            setStatusText(msg);
+            emit errorOccurred(msg);
+            return;
+        }
+        m_wsTransport->disconnectFromEndpoint();
+        m_activeTransport = m_webrtcTransport.get();
+        setStatusText(tr("Connecting Sendspin WebRTC..."));
+        m_webrtcTransport->connectToEndpoint(m_maBaseUrl, m_authToken, ISendspinTransport::Mode::Proxy);
+        return;
+    }
+
+    if (m_webrtcTransport) {
+        m_webrtcTransport->disconnectFromEndpoint();
+    }
+    m_activeTransport = m_wsTransport.get();
+
     const QUrl url = buildSendspinUrl();
     if (!url.isValid()) {
         return;
@@ -353,7 +402,7 @@ void SendspinPlayer::reconnect()
         loadDirectCredentialsAndConnect(url, connGen);
         return;
     }
-    m_transport->connectToEndpoint(url, m_authToken, ISendspinTransport::Mode::Proxy);
+    m_wsTransport->connectToEndpoint(url, m_authToken, ISendspinTransport::Mode::Proxy);
 }
 
 void SendspinPlayer::loadDirectCredentialsAndConnect(const QUrl &url, quint64 connGen)
@@ -407,8 +456,8 @@ void SendspinPlayer::loadDirectCredentialsAndConnect(const QUrl &url, quint64 co
         const QByteArray effectivePsk = (creds->pskFound && creds->psk.size() == NoiseSession::kKeySize)
                                             ? creds->psk
                                             : NoiseSession::defaultSentinelPsk();
-        guard->m_transport->setNoiseCredentials(creds->priv, creds->pub, creds->rpub, effectivePsk);
-        guard->m_transport->connectToEndpoint(url, guard->m_authToken, ISendspinTransport::Mode::Direct);
+        guard->m_wsTransport->setNoiseCredentials(creds->priv, creds->pub, creds->rpub, effectivePsk);
+        guard->m_wsTransport->connectToEndpoint(url, guard->m_authToken, ISendspinTransport::Mode::Direct);
     };
 
     m_secrets->loadSecret(QString::fromLatin1(SecretStore::kKeySendspinPriv),
@@ -756,6 +805,9 @@ int SendspinPlayer::detectAudioHeaderBytes(const QByteArray &frame) const
 
 void SendspinPlayer::onTransportConnected()
 {
+    if (sender() && sender() != m_activeTransport) {
+        return;
+    }
     m_connected = true;
     m_serverHelloReceived = false;
     m_initialStateSent = false;
@@ -774,6 +826,9 @@ void SendspinPlayer::onTransportConnected()
 
 void SendspinPlayer::onTransportDisconnected(const QString &reason)
 {
+    if (sender() && sender() != m_activeTransport) {
+        return;
+    }
     m_clockTimer.stop();
     m_stateTimer.stop();
     m_initialStateFallbackTimer.stop();
@@ -792,6 +847,9 @@ void SendspinPlayer::onTransportDisconnected(const QString &reason)
 
 void SendspinPlayer::onTransportText(const QString &json)
 {
+    if (sender() && sender() != m_activeTransport) {
+        return;
+    }
     const QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8());
     if (!doc.isObject()) {
         return;
@@ -825,6 +883,9 @@ void SendspinPlayer::onTransportText(const QString &json)
 
 void SendspinPlayer::onTransportBinary(const QByteArray &data)
 {
+    if (sender() && sender() != m_activeTransport) {
+        return;
+    }
     if (data.isEmpty()) {
         return;
     }
@@ -864,6 +925,9 @@ void SendspinPlayer::onTransportBinary(const QByteArray &data)
 
 void SendspinPlayer::onTransportError(const QString &error)
 {
+    if (sender() && sender() != m_activeTransport) {
+        return;
+    }
     setStatusText(error);
     emit errorOccurred(error);
 }
@@ -1004,7 +1068,9 @@ void SendspinPlayer::sendJson(const QJsonObject &obj)
     if (!m_connected) {
         return;
     }
-    m_transport->sendText(QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
+    if (m_activeTransport) {
+        m_activeTransport->sendText(QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
+    }
 }
 
 void SendspinPlayer::sendClientHello()

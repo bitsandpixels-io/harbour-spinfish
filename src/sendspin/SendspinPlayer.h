@@ -21,6 +21,8 @@ class SecretStore;
 class SendspinWsTransport;
 class SettingsStore;
 class SystemVolumeController;
+class WebRtcSendspinTransport;
+class WebRtcSession;
 
 /**
  * @brief Thread-2 worker that configures AudioDecoder, decodes incoming chunks,
@@ -108,6 +110,7 @@ public:
     bool systemVolumeSynced() const;
     SystemVolumeController *systemVolumeController() const;
 
+    void setWebRtcSession(WebRtcSession *session);
     void setServerEndpoint(const QUrl &maBaseUrl, const QString &authToken);
     void disconnectSession();
     void setBluetoothAudioActive(bool active, int syncOffsetMs);
@@ -187,7 +190,9 @@ private:
     SettingsStore *m_settings = nullptr;
     SecretStore *m_secrets = nullptr;
     SystemVolumeController *m_systemVolume = nullptr;
-    std::unique_ptr<SendspinWsTransport> m_transport;
+    std::unique_ptr<SendspinWsTransport> m_wsTransport;
+    std::unique_ptr<WebRtcSendspinTransport> m_webrtcTransport;
+    ISendspinTransport *m_activeTransport = nullptr;
 
     ClockSyncFilter m_clockSync;
     JitterBuffer m_jitterBuffer;

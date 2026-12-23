@@ -3,6 +3,7 @@
 #include "AppVersion.h"
 #include "app/AppController.h"
 #include "app/SecretStore.h"
+#include "app/SettingsStore.h"
 #include "transport/TlsUtils.h"
 
 #include <QQmlComponent>
@@ -27,6 +28,16 @@ private slots:
         QVERIFY(!ctrl.isCleartextRemoteUrl(QStringLiteral("http://music.local:8095")));
         QVERIFY(!ctrl.isCleartextRemoteUrl(QStringLiteral("https://ma.example.com")));
         QVERIFY(ctrl.isCleartextRemoteUrl(QStringLiteral("http://ma.example.com")));
+
+        const QString sampleRemoteId = QStringLiteral("AAISRMYKKVTXXCEZVKV4ZXHO74");
+        QCOMPARE(ma::AppController::normalizeServerUrl(sampleRemoteId).toString(),
+                 QStringLiteral("webrtc://") + sampleRemoteId.toLower());
+        QVERIFY(ctrl.isValidRemoteId(sampleRemoteId));
+        QVERIFY(ctrl.isWebRtcUrl(QStringLiteral("webrtc://") + sampleRemoteId));
+        QVERIFY(!ctrl.isCleartextRemoteUrl(QStringLiteral("webrtc://") + sampleRemoteId));
+
+        ma::SettingsStore settings;
+        QCOMPARE(settings.signalingUrl(), QStringLiteral("wss://signaling.music-assistant.io/ws"));
     }
 
     void qmlEngineInstantiatesWithoutSyntaxErrors()

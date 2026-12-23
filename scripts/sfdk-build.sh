@@ -7,6 +7,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 SIGN_PACKAGES="${SIGN_PACKAGES:-0}"
 RUN_TESTS="${RUN_TESTS:-1}"
+TEST_ONLY="${TEST_ONLY:-0}"
 TARGETS=()
 
 while [[ $# -gt 0 ]]; do
@@ -17,6 +18,11 @@ while [[ $# -gt 0 ]]; do
             ;;
         --no-tests)
             RUN_TESTS=0
+            shift
+            ;;
+        --test-only)
+            TEST_ONLY=1
+            RUN_TESTS=1
             shift
             ;;
         *)
@@ -105,6 +111,10 @@ if [[ "${RUN_TESTS}" == "1" ]]; then
     fi
 fi
 
+if [[ "${TEST_ONLY}" == "1" ]]; then
+    exit 0
+fi
+
 # Purge stale top-level RPMS directory if present.
 rm -rf "${ROOT_DIR}/RPMS"
 
@@ -120,7 +130,7 @@ for target in "${TARGETS[@]}"; do
         if [[ "${SIGN_PACKAGES}" == "1" ]]; then
             BUILD_ARGS+=("--sign")
         fi
-        "${SFDK}" -c "target=${target}" build "${BUILD_ARGS[@]}" "${ROOT_DIR}"
+        "${SFDK}" -c no-fix-version -c "target=${target}" build "${BUILD_ARGS[@]}" "${ROOT_DIR}"
 
         set +e
         CHECK_OUT="$("${SFDK}" -c "target=${target}" check -s harbour,rpmlint,rpmspec 2>&1)"

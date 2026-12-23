@@ -9,7 +9,7 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+16"/>
+        <location line="+17"/>
         <source>Refresh</source>
         <translation type="unfinished"></translation>
     </message>
@@ -22,7 +22,7 @@
 <context>
     <name>ConnectPage</name>
     <message>
-        <location filename="../qml/pages/ConnectPage.qml" line="+51"/>
+        <location filename="../qml/pages/ConnectPage.qml" line="+93"/>
         <source>Unencrypted Connection</source>
         <translation type="unfinished"></translation>
     </message>
@@ -62,12 +62,27 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+47"/>
+        <location line="+48"/>
         <source>Server &amp; Authentication</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
         <location line="+6"/>
+        <source>Connection Type</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>Direct URL (LAN / HTTPS)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>Remote ID (WebRTC)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+10"/>
         <source>Server URL</source>
         <translation type="unfinished"></translation>
     </message>
@@ -77,7 +92,22 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+29"/>
+        <location line="+17"/>
+        <source>Remote ID</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>26-character Music Assistant Remote ID</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+14"/>
+        <source>Connects peer-to-peer via WebRTC (%1) with DTLS certificate pinning from the Remote ID.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+13"/>
         <source>Warning: Cleartext HTTP on a remote host does not encrypt credentials. Prefer HTTPS.</source>
         <translation type="unfinished"></translation>
     </message>
@@ -188,7 +218,7 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+10"/>
+        <location line="+11"/>
         <source>Settings</source>
         <translation type="unfinished"></translation>
     </message>
@@ -301,7 +331,7 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+19"/>
+        <location line="+20"/>
         <source>Show All Items</source>
         <translation type="unfinished"></translation>
     </message>
@@ -359,7 +389,7 @@
 <context>
     <name>MediaDetailPage</name>
     <message>
-        <location filename="../qml/pages/MediaDetailPage.qml" line="+43"/>
+        <location filename="../qml/pages/MediaDetailPage.qml" line="+44"/>
         <source>Play Now</source>
         <translation type="unfinished"></translation>
     </message>
@@ -451,7 +481,7 @@
 <context>
     <name>MiniPlayerBar</name>
     <message>
-        <location filename="../qml/components/MiniPlayerBar.qml" line="+95"/>
+        <location filename="../qml/components/MiniPlayerBar.qml" line="+111"/>
         <source>Nothing playing</source>
         <translation type="unfinished"></translation>
     </message>
@@ -494,7 +524,7 @@
 <context>
     <name>PlayerPickerPage</name>
     <message>
-        <location filename="../qml/components/PlayerPickerPage.qml" line="+16"/>
+        <location filename="../qml/components/PlayerPickerPage.qml" line="+17"/>
         <source>Manage Players &amp; Groups</source>
         <translation type="unfinished"></translation>
     </message>
@@ -549,12 +579,12 @@
     <name>PlayersPage</name>
     <message>
         <location filename="../qml/pages/PlayersPage.qml" line="+44"/>
-        <location line="+78"/>
+        <location line="+79"/>
         <source>Edit Group Members</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="-77"/>
+        <location line="-78"/>
         <source>Apply</source>
         <translation type="unfinished"></translation>
     </message>
@@ -574,7 +604,7 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+16"/>
+        <location line="+17"/>
         <source>Refresh Players</source>
         <translation type="unfinished"></translation>
     </message>
@@ -641,9 +671,63 @@
     </message>
 </context>
 <context>
+    <name>QObject</name>
+    <message>
+        <location filename="../src/transport/WebRtcUtils.cpp" line="+172"/>
+        <source>Empty remote SDP answer</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+9"/>
+        <source>Invalid Remote ID format</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+22"/>
+        <source>Malformed SHA-256 fingerprint in remote SDP</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+6"/>
+        <source>Remote DTLS certificate fingerprint mismatch</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+9"/>
+        <source>No SHA-256 fingerprint found in remote SDP</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+66"/>
+        <source>Malformed DataChannel chunk metadata</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+9"/>
+        <source>Unexpected start of new chunk group before completion</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+12"/>
+        <source>Out-of-sequence DataChannel chunk frame</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+9"/>
+        <location line="+13"/>
+        <source>Invalid base64 payload in DataChannel chunk</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+10"/>
+        <source>Reassembled DataChannel message exceeds size limit</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
     <name>QueuePage</name>
     <message>
-        <location filename="../qml/pages/QueuePage.qml" line="+19"/>
+        <location filename="../qml/pages/QueuePage.qml" line="+20"/>
         <source>Clear Queue</source>
         <translation type="unfinished"></translation>
     </message>
@@ -737,7 +821,7 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+15"/>
+        <location line="+16"/>
         <source>Search</source>
         <translation type="unfinished"></translation>
     </message>
@@ -810,7 +894,7 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+21"/>
+        <location line="+22"/>
         <source>Settings</source>
         <translation type="unfinished"></translation>
     </message>
@@ -835,7 +919,12 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+6"/>
+        <location line="+7"/>
+        <source>WebRTC Signaling Server</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+18"/>
         <source>Disconnect &amp; Switch Server</source>
         <translation type="unfinished"></translation>
     </message>
@@ -865,7 +954,7 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+18"/>
+        <location line="+19"/>
         <source>Connection Mode</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1095,7 +1184,7 @@
 <context>
     <name>harbour-music-assistant</name>
     <message>
-        <location filename="../qml/harbour-music-assistant.qml" line="+115"/>
+        <location filename="../qml/harbour-music-assistant.qml" line="+116"/>
         <source>Music Assistant</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1103,18 +1192,18 @@
 <context>
     <name>ma::AppController</name>
     <message>
-        <location filename="../src/app/AppController.cpp" line="+374"/>
+        <location filename="../src/app/AppController.cpp" line="+432"/>
         <source>Checking saved credentials...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
         <location line="+36"/>
-        <location line="+44"/>
+        <location line="+55"/>
         <source>Please enter a valid http(s) server URL.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="-40"/>
+        <location line="-51"/>
         <source>Please enter both username and password.</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1124,7 +1213,12 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+37"/>
+        <location line="+14"/>
+        <source>Connecting via WebRTC to %1...</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+34"/>
         <source>Please enter an access token.</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1149,7 +1243,7 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+72"/>
+        <location line="+73"/>
         <source>Trusted TLS certificates cleared.</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1159,7 +1253,12 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+39"/>
+        <location line="+40"/>
+        <source>Connecting via WebRTC...</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+1"/>
         <source>Connecting WebSocket...</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1175,17 +1274,17 @@
     </message>
     <message>
         <location line="+4"/>
-        <location line="+52"/>
+        <location line="+55"/>
         <source>Connected</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="-12"/>
+        <location line="-15"/>
         <source>Failed to persist login credentials: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+31"/>
+        <location line="+34"/>
         <source>Music Assistant server schema v%1 is too old (requires v%2+).</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1193,7 +1292,7 @@
 <context>
     <name>ma::AudioDecoder</name>
     <message>
-        <location filename="../src/sendspin/AudioDecoder.cpp" line="+92"/>
+        <location filename="../src/sendspin/AudioDecoder.cpp" line="+104"/>
         <source>Unsupported sample rate: %1</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1213,7 +1312,7 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+33"/>
+        <location line="+37"/>
         <source>Failed to create Opus decoder (%1)</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1228,27 +1327,32 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+25"/>
+        <location line="+22"/>
+        <source>FLAC pending buffer overflow</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+40"/>
         <source>dr_flac failed to parse FLAC chunk</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+9"/>
+        <location line="+10"/>
         <source>FLAC stream channel mismatch (%1 vs %2)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+22"/>
+        <location line="+23"/>
         <source>FLAC output buffer overflow</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+8"/>
+        <location line="+9"/>
         <source>Decoded FLAC chunk exceeds safety limit</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+17"/>
+        <location line="+22"/>
         <source>Opus decoder not initialized</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1278,12 +1382,17 @@
 <context>
     <name>ma::AudioOutputSink</name>
     <message>
-        <location filename="../src/sendspin/AudioOutputSink.cpp" line="+147"/>
+        <location filename="../src/sendspin/AudioOutputSink.cpp" line="+151"/>
+        <source>No audio output device available</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+12"/>
         <source>Audio device does not support %1 Hz / %2 ch</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+32"/>
+        <location line="+34"/>
         <source>Audio output start error (%1)</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1309,17 +1418,20 @@
 <context>
     <name>ma::MaClient</name>
     <message>
-        <location filename="../src/ma/MaClient.cpp" line="+102"/>
+        <location filename="../src/ma/MaClient.cpp" line="+105"/>
+        <location line="+32"/>
         <source>Reconnecting</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+11"/>
+        <location line="-18"/>
+        <location line="+34"/>
         <source>Invalid Music Assistant server URL</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+5"/>
+        <location line="-29"/>
+        <location line="+36"/>
         <source>Transport is not initialized</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1329,13 +1441,18 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+25"/>
+        <location line="+28"/>
         <source>Not connected to server</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+56"/>
+        <location line="+60"/>
         <source>Connection closed</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+45"/>
+        <source>Invalid username or password</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -1367,7 +1484,7 @@
 <context>
     <name>ma::MaHttpClient</name>
     <message>
-        <location filename="../src/transport/MaHttpClient.cpp" line="+36"/>
+        <location filename="../src/transport/MaHttpClient.cpp" line="+44"/>
         <source>Invalid server URL</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1392,12 +1509,23 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+66"/>
+        <location line="+6"/>
+        <source>WebRTC session is not available</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+30"/>
+        <source>HTTP proxy returned status %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+74"/>
         <source>Artwork exceeds maximum allowed size</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+8"/>
+        <location line="-70"/>
+        <location line="+78"/>
         <source>Empty image response</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1486,6 +1614,19 @@
     <message>
         <location line="+141"/>
         <source>%1 • %2</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>ma::MaTransportRouter</name>
+    <message>
+        <location filename="../src/transport/MaTransportRouter.cpp" line="+98"/>
+        <source>WebRTC transport is not initialized</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+12"/>
+        <source>WebSocket transport is not initialized</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -1591,7 +1732,7 @@
 <context>
     <name>ma::PlayerListModel</name>
     <message>
-        <location filename="../src/ma/PlayerListModel.cpp" line="+762"/>
+        <location filename="../src/ma/PlayerListModel.cpp" line="+874"/>
         <source>No active player selected</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1622,19 +1763,29 @@
 <context>
     <name>ma::SendspinPlayer</name>
     <message>
-        <location filename="../src/sendspin/SendspinPlayer.cpp" line="+39"/>
+        <location filename="../src/sendspin/SendspinPlayer.cpp" line="+69"/>
         <location line="+2"/>
         <source>%1kHz</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+205"/>
-        <location line="+384"/>
+        <location line="+262"/>
+        <location line="+507"/>
         <source>Disconnected</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="-345"/>
+        <location line="-471"/>
+        <source>WebRTC Sendspin transport is not initialized.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+7"/>
+        <source>Connecting Sendspin WebRTC...</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+16"/>
         <source>Connecting direct Sendspin...</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1654,7 +1805,7 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+101"/>
+        <location line="+117"/>
         <source>Failed to generate X25519 keypair</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1680,17 +1831,17 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+85"/>
+        <location line="+166"/>
         <source>Handshaking Sendspin...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+36"/>
+        <location line="+46"/>
         <source>Ready</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+217"/>
+        <location line="+327"/>
         <source>Unsupported Sendspin stream codec: %1</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1710,7 +1861,7 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location line="+32"/>
+        <location line="+45"/>
         <source>%1 %2 / %3-bit</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1763,6 +1914,140 @@
     <message>
         <location line="+11"/>
         <source>Self-signed / Unknown CN</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>ma::WebRtcSendspinTransport</name>
+    <message>
+        <location filename="../src/sendspin/WebRtcSendspinTransport.cpp" line="+58"/>
+        <source>WebRTC session is not initialized</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+76"/>
+        <source>Sendspin text message exceeded size limit</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+17"/>
+        <source>Sendspin WebRTC authentication failed</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+17"/>
+        <source>Sendspin binary frame exceeded size limit</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+14"/>
+        <source>Sendspin WebRTC authentication timed out</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>ma::WebRtcSession</name>
+    <message>
+        <location filename="../src/transport/WebRtcSession.cpp" line="+120"/>
+        <location line="+1"/>
+        <source>WebRTC session destroyed</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+41"/>
+        <location line="+2"/>
+        <location line="+31"/>
+        <source>Invalid Music Assistant Remote ID</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+30"/>
+        <location line="+1"/>
+        <location line="+17"/>
+        <location line="+1"/>
+        <source>Disconnected</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+10"/>
+        <source>Outgoing message exceeds WebRTC DataChannel limit</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+35"/>
+        <source>WebRTC DataChannel is not open</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+31"/>
+        <source>HTTP proxy request timed out</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+42"/>
+        <source>WebRTC connection is not active</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+23"/>
+        <source>Sendspin DataChannel closed</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+93"/>
+        <location line="+2"/>
+        <source>Invalid WebRTC signaling URL</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+85"/>
+        <source>Signaling connection closed</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+41"/>
+        <source>Remote server disconnected</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+12"/>
+        <source>Signaling error</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+18"/>
+        <source>Signaling WebSocket error</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+35"/>
+        <source>Signaling TLS certificate is not trusted</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+23"/>
+        <source>WebRTC connection timed out</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+84"/>
+        <source>WebRTC DataChannel closed</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+224"/>
+        <source>WebRTC peer connection failed</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+179"/>
+        <source>http_proxy DataChannel closed</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+32"/>
+        <location line="+32"/>
+        <source>HTTP proxy response exceeded size limit</source>
         <translation type="unfinished"></translation>
     </message>
 </context>

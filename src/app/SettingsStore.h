@@ -52,6 +52,9 @@ public:
     bool autoPauseOnBtDisconnect() const;
     void setAutoPauseOnBtDisconnect(bool enabled);
 
+    QString signalingUrl() const;
+    void setSignalingUrl(const QString &url);
+
 private:
     QString certSettingsKey(const QString &hostPort) const;
 

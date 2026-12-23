@@ -49,6 +49,7 @@ pkg_search_module(SAILFISH REQUIRED sailfishapp)
 pkg_search_module(KEEPALIVE REQUIRED keepalive)
 pkg_search_module(SAILFISH_SECRETS REQUIRED sailfishsecrets)
 pkg_search_module(OPENSSL_CRYPTO REQUIRED libcrypto)
+pkg_search_module(OPENSSL_SSL REQUIRED libssl)
 
 # Build vendored BSD-3 libopus strictly as a static PIC library with no install targets.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
@@ -68,6 +69,21 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm")
 endif()
 add_subdirectory(third_party/opus EXCLUDE_FROM_ALL)
 set_target_properties(opus PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# Build vendored MPL-2.0 libdatachannel (with libjuice, usrsctp, plog) statically
+# for WebRTC Remote Access without media/SRTP or built-in WebSocket client.
+set(NO_MEDIA ON CACHE BOOL "" FORCE)
+set(NO_WEBSOCKET ON CACHE BOOL "" FORCE)
+set(NO_EXAMPLES ON CACHE BOOL "" FORCE)
+set(NO_TESTS ON CACHE BOOL "" FORCE)
+set(USE_GNUTLS OFF CACHE BOOL "" FORCE)
+set(USE_MBEDTLS OFF CACHE BOOL "" FORCE)
+set(USE_NICE OFF CACHE BOOL "" FORCE)
+set(WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_DEPS_LIBS OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/libdatachannel EXCLUDE_FROM_ALL)
+set_target_properties(datachannel-static PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 set(BUILD_SHARED_LIBS "${_saved_build_shared}" CACHE BOOL "" FORCE)
 set(BUILD_TESTING "${_saved_build_testing}" CACHE BOOL "" FORCE)
 
@@ -119,6 +135,8 @@ add_library(harbour_ma_core STATIC
     src/sendspin/SendspinPlayer.cpp
     src/sendspin/SendspinWsTransport.h
     src/sendspin/SendspinWsTransport.cpp
+    src/sendspin/WebRtcSendspinTransport.h
+    src/sendspin/WebRtcSendspinTransport.cpp
     src/transport/DirectWsTransport.h
     src/transport/DirectWsTransport.cpp
     src/transport/IMaImageFetcher.h
@@ -127,9 +145,15 @@ add_library(harbour_ma_core STATIC
     src/transport/MaHttpClient.cpp
     src/transport/MaImageProvider.h
     src/transport/MaImageProvider.cpp
+    src/transport/MaTransportRouter.h
+    src/transport/MaTransportRouter.cpp
     src/transport/MdnsDiscovery.h
     src/transport/MdnsDiscovery.cpp
     src/transport/TlsUtils.h
+    src/transport/WebRtcSession.h
+    src/transport/WebRtcSession.cpp
+    src/transport/WebRtcUtils.h
+    src/transport/WebRtcUtils.cpp
 )
 
 target_include_directories(harbour_ma_core PUBLIC
@@ -140,6 +164,7 @@ target_include_directories(harbour_ma_core PUBLIC
     ${KEEPALIVE_INCLUDE_DIRS}
     ${SAILFISH_SECRETS_INCLUDE_DIRS}
     ${OPENSSL_CRYPTO_INCLUDE_DIRS}
+    ${OPENSSL_SSL_INCLUDE_DIRS}
 )
 
 target_link_libraries(harbour_ma_core PUBLIC
@@ -152,9 +177,11 @@ target_link_libraries(harbour_ma_core PUBLIC
     Qt5::Multimedia
     Qt5::DBus
     opus
+    LibDataChannel::LibDataChannelStatic
     ${KEEPALIVE_LDFLAGS}
     ${SAILFISH_SECRETS_LDFLAGS}
     ${OPENSSL_CRYPTO_LDFLAGS}
+    ${OPENSSL_SSL_LDFLAGS}
 )
 
 target_compile_options(harbour_ma_core PRIVATE
@@ -230,6 +257,14 @@ install(FILES LICENSE third-party-licenses.txt
 install(FILES third_party/opus/COPYING
     DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${PROJECT_NAME}
     RENAME LICENSE.opus
+)
+install(FILES third_party/libdatachannel/LICENSE
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${PROJECT_NAME}
+    RENAME LICENSE.libdatachannel
+)
+install(FILES third_party/libdatachannel/deps/usrsctp/LICENSE.md
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${PROJECT_NAME}
+    RENAME LICENSE.usrsctp
 )
 foreach(_icon_size 86x86 108x108 128x128 172x172)
     install(FILES icons/${_icon_size}/${PROJECT_NAME}.png

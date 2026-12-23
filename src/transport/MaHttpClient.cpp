@@ -3,6 +3,8 @@
 #include "AppVersion.h"
 #include "app/SettingsStore.h"
 #include "transport/TlsUtils.h"
+#include "transport/WebRtcSession.h"
+#include "transport/WebRtcUtils.h"
 
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -27,6 +29,11 @@ MaHttpClient::MaHttpClient(SettingsStore *settings, QObject *parent)
 }
 
 MaHttpClient::~MaHttpClient() = default;
+
+void MaHttpClient::setWebRtcSession(WebRtcSession *session)
+{
+    m_webrtcSession = session;
+}
 
 void MaHttpClient::login(const QUrl &baseUrl,
                          const QString &username,
@@ -173,6 +180,50 @@ void MaHttpClient::startImageFetch(quint64 requestId,
 
     if (!url.isValid()) {
         callback(QByteArray(), tr("Invalid artwork URL"));
+        return;
+    }
+
+    if (WebRtcUtils::isWebRtcUrl(url)) {
+        if (!m_webrtcSession) {
+            callback(QByteArray(), tr("WebRTC session is not available"));
+            return;
+        }
+        QString pathWithQuery = url.path(QUrl::FullyEncoded);
+        if (pathWithQuery.isEmpty()) {
+            pathWithQuery = QStringLiteral("/");
+        }
+        if (url.hasQuery()) {
+            pathWithQuery.append(QLatin1Char('?'));
+            pathWithQuery.append(url.query(QUrl::FullyEncoded));
+        }
+        QMap<QString, QString> headers;
+        if (!authToken.isEmpty()) {
+            headers.insert(QStringLiteral("Authorization"),
+                           QStringLiteral("Bearer ") + authToken);
+        }
+        m_webrtcSession->sendHttpRequest(
+            QStringLiteral("GET"),
+            pathWithQuery,
+            headers,
+            [callback](int statusCode,
+                       const QMap<QString, QString> &,
+                       const QByteArray &body,
+                       const QString &error) {
+                if (!error.isEmpty()) {
+                    callback(QByteArray(), error);
+                    return;
+                }
+                if (statusCode < 200 || statusCode >= 300) {
+                    callback(QByteArray(),
+                             tr("HTTP proxy returned status %1").arg(statusCode));
+                    return;
+                }
+                if (body.isEmpty()) {
+                    callback(QByteArray(), tr("Empty image response"));
+                    return;
+                }
+                callback(body, QString());
+            });
         return;
     }
 

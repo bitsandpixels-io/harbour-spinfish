@@ -17,6 +17,7 @@ class KeepAliveManager;
 class MaClient;
 class MaHttpClient;
 class MaImageProvider;
+class MaTransportRouter;
 class MdnsDiscovery;
 class MprisAdapter;
 class PlayerListModel;
@@ -24,6 +25,7 @@ class QueueListModel;
 class SecretStore;
 class SendspinPlayer;
 class SettingsStore;
+class WebRtcSession;
 
 /**
  * @brief Top-level application controller exposed to Sailfish Silica QML.
@@ -46,6 +48,7 @@ class AppController : public QObject
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY connectedChanged)
     Q_PROPERTY(QString serverUrl READ serverUrl NOTIFY serverInfoChanged)
+    Q_PROPERTY(QString signalingUrl READ signalingUrl WRITE setSignalingUrl NOTIFY signalingUrlChanged)
     Q_PROPERTY(QString serverVersion READ serverVersion NOTIFY serverInfoChanged)
     Q_PROPERTY(int schemaVersion READ schemaVersion NOTIFY serverInfoChanged)
     Q_PROPERTY(QString serverId READ serverId NOTIFY serverInfoChanged)
@@ -87,6 +90,8 @@ public:
     bool busy() const;
     bool connected() const;
     QString serverUrl() const;
+    QString signalingUrl() const;
+    void setSignalingUrl(const QString &url);
     QString serverVersion() const;
     int schemaVersion() const;
     QString serverId() const;
@@ -113,6 +118,9 @@ public:
     Q_INVOKABLE void clearArtworkCache();
     Q_INVOKABLE void clearTrustedCertificates();
     Q_INVOKABLE bool isCleartextRemoteUrl(const QString &rawUrl) const;
+    Q_INVOKABLE bool isValidRemoteId(const QString &raw) const;
+    Q_INVOKABLE QString makeWebRtcUrl(const QString &remoteId) const;
+    Q_INVOKABLE bool isWebRtcUrl(const QString &rawUrl) const;
     Q_INVOKABLE void toggleFavorite(const QString &uri,
                                     const QString &mediaType,
                                     const QString &libraryItemId,
@@ -135,6 +143,7 @@ signals:
     void actionNotification(const QString &message);
     void sendspinSettingsChanged();
     void artworkCacheBytesChanged();
+    void signalingUrlChanged();
 
 private slots:
     void onClientStateChanged();
@@ -161,6 +170,8 @@ private:
     std::unique_ptr<MdnsDiscovery> m_discovery;
     std::unique_ptr<MaHttpClient> m_httpClient;
     std::unique_ptr<DirectWsTransport> m_wsTransport;
+    std::unique_ptr<WebRtcSession> m_webrtcSession;
+    std::unique_ptr<MaTransportRouter> m_transportRouter;
     std::unique_ptr<MaClient> m_maClient;
     std::unique_ptr<PlayerListModel> m_playerModel;
     std::unique_ptr<QueueListModel> m_queueModel;

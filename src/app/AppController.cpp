@@ -13,7 +13,10 @@
 #include "transport/DirectWsTransport.h"
 #include "transport/MaHttpClient.h"
 #include "transport/MaImageProvider.h"
+#include "transport/MaTransportRouter.h"
 #include "transport/MdnsDiscovery.h"
+#include "transport/WebRtcSession.h"
+#include "transport/WebRtcUtils.h"
 
 #include <QHostAddress>
 #include <QJsonObject>
@@ -63,7 +66,9 @@ AppController::AppController(QObject *parent)
     , m_discovery(new MdnsDiscovery(this))
     , m_httpClient(new MaHttpClient(m_settings.get(), this))
     , m_wsTransport(new DirectWsTransport(m_settings.get(), this))
-    , m_maClient(new MaClient(m_wsTransport.get(), this))
+    , m_webrtcSession(new WebRtcSession(m_settings.get(), this))
+    , m_transportRouter(new MaTransportRouter(m_wsTransport.get(), m_webrtcSession.get(), this))
+    , m_maClient(new MaClient(m_transportRouter.get(), this))
     , m_playerModel(new PlayerListModel(m_maClient.get(), m_settings.get(), this))
     , m_queueModel(new QueueListModel(m_maClient.get(), m_playerModel.get(), this))
     , m_sendspinPlayer(new SendspinPlayer(m_settings.get(), m_secrets.get(), this))
@@ -71,6 +76,9 @@ AppController::AppController(QObject *parent)
     , m_keepAlive(new KeepAliveManager(this))
     , m_bluetoothMonitor(new BluetoothMonitor(m_settings.get(), m_sendspinPlayer.get(), this))
 {
+    m_httpClient->setWebRtcSession(m_webrtcSession.get());
+    m_sendspinPlayer->setWebRtcSession(m_webrtcSession.get());
+
     connect(m_playerModel.get(), &PlayerListModel::commandError,
             this, &AppController::actionNotification);
     connect(m_mprisAdapter.get(), &MprisAdapter::commandError,
@@ -79,6 +87,8 @@ AppController::AppController(QObject *parent)
             this, &AppController::actionNotification);
     connect(m_netConfig.get(), &QNetworkConfigurationManager::onlineStateChanged,
             m_wsTransport.get(), &DirectWsTransport::onOnlineStateChanged);
+    connect(m_netConfig.get(), &QNetworkConfigurationManager::onlineStateChanged,
+            m_webrtcSession.get(), &WebRtcSession::onOnlineStateChanged);
     connect(m_netConfig.get(), &QNetworkConfigurationManager::onlineStateChanged,
             m_sendspinPlayer.get(), &SendspinPlayer::onOnlineStateChanged);
     connect(m_sendspinPlayer.get(), &SendspinPlayer::playbackStateChanged,
@@ -109,7 +119,7 @@ AppController::AppController(QObject *parent)
     connect(m_maClient.get(), &MaClient::schemaTooOld,
             this, &AppController::onSchemaTooOld);
 
-    connect(m_wsTransport.get(), &IMaTransport::tlsCertificateUntrusted,
+    connect(m_transportRouter.get(), &IMaTransport::tlsCertificateUntrusted,
             this, &AppController::onUntrustedTls);
     connect(m_sendspinPlayer.get(), &SendspinPlayer::tlsCertificateUntrusted,
             this, &AppController::onUntrustedTls);
@@ -265,6 +275,23 @@ QString AppController::serverUrl() const
     return m_serverUrl;
 }
 
+QString AppController::signalingUrl() const
+{
+    return m_settings->signalingUrl();
+}
+
+void AppController::setSignalingUrl(const QString &url)
+{
+    const QString trimmed = url.trimmed();
+    const QString effective = trimmed.isEmpty()
+                                  ? QString::fromLatin1(WebRtcSession::kDefaultSignalingUrl)
+                                  : trimmed;
+    if (m_settings->signalingUrl() != effective) {
+        m_settings->setSignalingUrl(effective);
+        emit signalingUrlChanged();
+    }
+}
+
 QString AppController::serverVersion() const
 {
     return m_maClient->serverVersion();
@@ -315,6 +342,13 @@ QUrl AppController::normalizeServerUrl(const QString &rawUrl)
     QString trimmed = rawUrl.trimmed();
     if (trimmed.isEmpty()) {
         return QUrl();
+    }
+    if (WebRtcUtils::isWebRtcUrlString(trimmed)) {
+        return WebRtcUtils::makeWebRtcUrl(trimmed);
+    }
+    const QString asRemoteId = WebRtcUtils::normalizeRemoteId(trimmed);
+    if (!asRemoteId.isEmpty()) {
+        return WebRtcUtils::makeWebRtcUrl(asRemoteId);
     }
     if (!trimmed.contains(QStringLiteral("://"))) {
         trimmed.prepend(QStringLiteral("http://"));
@@ -367,6 +401,21 @@ bool AppController::isCleartextRemoteUrl(const QString &rawUrl) const
         return true;
     }
     return true;
+}
+
+bool AppController::isValidRemoteId(const QString &raw) const
+{
+    return !WebRtcUtils::normalizeRemoteId(raw).isEmpty();
+}
+
+QString AppController::makeWebRtcUrl(const QString &remoteId) const
+{
+    return WebRtcUtils::makeWebRtcUrl(remoteId).toString();
+}
+
+bool AppController::isWebRtcUrl(const QString &rawUrl) const
+{
+    return WebRtcUtils::isWebRtcUrl(normalizeServerUrl(rawUrl));
 }
 
 void AppController::initialize()
@@ -435,6 +484,17 @@ void AppController::connectWithCredentials(const QString &rawUrl,
     m_pendingRetryUser = username.trimmed();
     m_pendingRetryPassword = password;
     scrubQString(m_pendingRetryToken);
+
+    if (WebRtcUtils::isWebRtcUrl(baseUrl)) {
+        m_persistPendingToken = true;
+        m_settings->setServerUrl(baseUrl.toString());
+        if (m_imageProvider) {
+            m_imageProvider->setServerConfig(baseUrl, QString());
+        }
+        setStatusText(tr("Connecting via WebRTC to %1...").arg(baseUrl.host()));
+        m_maClient->connectAndLogin(baseUrl, m_pendingRetryUser, password);
+        return;
+    }
 
     QPointer<AppController> guard(this);
     m_httpClient->login(baseUrl, m_pendingRetryUser, password,
@@ -692,7 +752,9 @@ void AppController::onClientStateChanged()
     const MaClient::ClientState st = m_maClient->state();
     switch (st) {
     case MaClient::ClientState::Connecting:
-        setStatusText(tr("Connecting WebSocket..."));
+        setStatusText(WebRtcUtils::isWebRtcUrl(m_maClient->serverBaseUrl())
+                          ? tr("Connecting via WebRTC...")
+                          : tr("Connecting WebSocket..."));
         break;
     case MaClient::ClientState::Authenticating:
         setStatusText(tr("Authenticating..."));
@@ -750,6 +812,9 @@ void AppController::onAuthenticated(const QJsonObject &serverInfo)
     if (!m_connected) {
         m_connected = true;
         emit connectedChanged();
+    }
+    if (m_imageProvider) {
+        m_imageProvider->setServerConfig(m_maClient->serverBaseUrl(), m_maClient->accessToken());
     }
     m_sendspinPlayer->setServerEndpoint(m_maClient->serverBaseUrl(), m_maClient->accessToken());
     setBusy(false);

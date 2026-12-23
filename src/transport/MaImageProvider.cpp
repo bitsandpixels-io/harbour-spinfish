@@ -268,7 +268,9 @@ QUrl MaImageProvider::resolveArtworkUrl(const QString &imageKey, const QSize &re
     }
 
     const QString scheme = url.scheme().toLower();
-    if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) {
+    if (scheme != QLatin1String("http")
+        && scheme != QLatin1String("https")
+        && scheme != QLatin1String("webrtc")) {
         return QUrl();
     }
     if (url.host().isEmpty()) {

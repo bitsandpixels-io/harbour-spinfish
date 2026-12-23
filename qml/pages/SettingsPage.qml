@@ -97,6 +97,25 @@ Page {
                        : "-"
             }
 
+            TextField {
+                id: signalingUrlField
+                width: parent.width
+                label: qsTr("WebRTC Signaling Server")
+                placeholderText: "wss://signaling.music-assistant.io/ws"
+                text: appController.signalingUrl
+                inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                EnterKey.iconSource: "image://theme/icon-m-enter-accept"
+                EnterKey.onClicked: {
+                    appController.signalingUrl = text
+                    focus = false
+                }
+                onActiveFocusChanged: {
+                    if (!activeFocus && text !== appController.signalingUrl) {
+                        appController.signalingUrl = text
+                    }
+                }
+            }
+
             ButtonLayout {
                 Button {
                     text: qsTr("Disconnect & Switch Server")
@@ -140,6 +159,7 @@ Page {
 
             ComboBox {
                 width: parent.width
+                visible: !appController.isWebRtcUrl(appController.serverUrl)
                 label: qsTr("Connection Mode")
                 currentIndex: appController.sendspinMode === "direct" ? 1 : 0
                 menu: ContextMenu {
