@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  SFOS_VERSION: "5.1.0.11"
+
+jobs:
+  checks:
+    name: Version & Spec Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify VERSION and RPM spec are in sync
+        run: ./scripts/sync-version.sh --check
+
+  test:
+    name: Unit Tests (i486)
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Sailfish OS Platform SDK archives
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/sailfish-sdk
+          key: sailfish-sdk-${{ env.SFOS_VERSION }}-i486
+
+      - name: Set up Sailfish OS Platform SDK (i486)
+        run: ./scripts/ci-sfos.sh setup i486
+
+      - name: Build and run unit tests
+        run: ./scripts/ci-sfos.sh test
+
+  build:
+    name: Build RPM (${{ matrix.arch }})
+    needs: checks
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - aarch64
+          - armv7hl
+          - i486
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Sailfish OS Platform SDK archives
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/sailfish-sdk
+          key: sailfish-sdk-${{ env.SFOS_VERSION }}-${{ matrix.arch }}
+
+      - name: Set up Sailfish OS Platform SDK (${{ matrix.arch }})
+        run: ./scripts/ci-sfos.sh setup ${{ matrix.arch }}
+
+      - name: Build and validate RPM (${{ matrix.arch }})
+        run: ./scripts/ci-sfos.sh build ${{ matrix.arch }}
+
+      - name: Upload RPM artifact (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: rpms-${{ matrix.arch }}
+          path: build/${{ matrix.arch }}/RPMS/*.rpm
+          if-no-files-found: error
