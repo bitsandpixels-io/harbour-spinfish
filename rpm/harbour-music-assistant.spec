@@ -1,6 +1,6 @@
 Name:       harbour-music-assistant
 Summary:    Native Music Assistant client for Sailfish OS
-Version:    0.1.0
+Version:    0.2.0
 Release:    1
 License:    MIT and BSD-3-Clause and MPLv2.0
 URL:        https://github.com/music-assistant/harbour-music-assistant
@@ -58,5 +58,8 @@ desktop-file-install --delete-original \
 %{_datadir}/icons/hicolor/*/apps/%{name}.png
 
 %changelog
+* Wed Dec 23 2026 Lukasz Tuz <lukasz@bitsandpixels.io> - 0.2.0-1
+- Release 0.2.0
+
 * Tue Dec 22 2026 Lukasz Tuz <lukasz@bitsandpixels.io> - 0.1.0-1
 - Complete native Sailfish OS Music Assistant client with library browsing, search, queue/player group control, MPRIS, and Sendspin local/Bluetooth playback
