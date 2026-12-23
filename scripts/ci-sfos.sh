@@ -111,8 +111,9 @@ cmd_test() {
     mkdir -p "${test_dir}"
 
     run_in_chroot "
-        cd '${ROOT_DIR}'
-        mb2 -t '${target}' build-requires --refresh pull
+        cd '${test_dir}'
+        mb2 -t '${target}' build-init '${ROOT_DIR}'
+        mb2 -X -t '${target}' build-requires --refresh pull
         mb2 -t '${target}' build-shell --maintain zypper --non-interactive in qt5-qttest-devel
         mb2 -t '${target}' build-shell cmake -S '${ROOT_DIR}' -B '${test_dir}' -DBUILD_TESTING=ON
         mb2 -t '${target}' build-shell cmake --build '${test_dir}' -j\"\$(nproc)\"
