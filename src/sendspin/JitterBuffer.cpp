@@ -210,6 +210,34 @@ size_t JitterBuffer::pull(uint8_t *outBuffer,
     }
     m_lastDriftUs.store(driftUs, std::memory_order_relaxed);
 
+    // If an earlier unsynchronized anchor landed far in the future (> 5s), recover to any newer valid anchor.
+    if (driftUs > 5000000LL && ar < aw) {
+        uint64_t scan = ar;
+        while (scan < aw) {
+            const Anchor &cand = m_anchors[static_cast<size_t>(scan) & (kAnchorCapacity - 1)];
+            if (cand.byteOffset >= r && cand.byteOffset <= w) {
+                const int64_t candDrift = cand.targetPlayLocalUs - effectivePlayTimeUs;
+                if (candDrift <= 5000000LL) {
+                    const size_t skipBytes = static_cast<size_t>(cand.byteOffset - r);
+                    if (skipBytes > 0) {
+                        advanceRing(skipBytes);
+                        r = m_readPos.load(std::memory_order_relaxed);
+                        avail = static_cast<size_t>(w - r);
+                    }
+                    m_lastAnchorByte = static_cast<int64_t>(cand.byteOffset);
+                    m_lastAnchorTimeUs = cand.targetPlayLocalUs;
+                    m_hasAnchor = true;
+                    m_anchorRead.store(scan + 1, std::memory_order_release);
+                    driftUs = candDrift;
+                    m_lastDriftUs.store(driftUs, std::memory_order_relaxed);
+                    m_hardResyncs.fetch_add(1, std::memory_order_relaxed);
+                    break;
+                }
+            }
+            ++scan;
+        }
+    }
+
     if (!m_playing) {
         if (driftUs > 0) {
             // Wait for playout start time by outputting silence (partial if within this buffer).

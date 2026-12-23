@@ -84,6 +84,24 @@ private slots:
         QCOMPARE(jb.pull(out.data(), out.size(), 80000, 0), size_t(1920)); // 80ms late -> hard resync
         QVERIFY(jb.stats().hardResyncs >= 1);
     }
+
+    void recoversFromBogusFutureAnchorToValidAnchor()
+    {
+        ma::JitterBuffer jb;
+        jb.setFormat(48000, 2, 2); // 192000 B/s
+
+        std::vector<uint8_t> bogus(1920, 0x11);
+        std::vector<uint8_t> valid(1920, 0x77);
+
+        // First chunk pushed with bogus far-future timestamp (1000s ahead), then a valid chunk at t=0.
+        QCOMPARE(jb.push(bogus.data(), bogus.size(), 1000000000LL), size_t(1920));
+        QCOMPARE(jb.push(valid.data(), valid.size(), 0), size_t(1920));
+
+        std::vector<uint8_t> out(1920, 0x00);
+        QCOMPARE(jb.pull(out.data(), out.size(), 0, 0), size_t(1920));
+        QCOMPARE(out[0], uint8_t(0x77));
+        QVERIFY(jb.stats().hardResyncs >= 1);
+    }
 };
 
 QTEST_MAIN(JitterBufferTest)

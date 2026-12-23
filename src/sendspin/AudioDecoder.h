@@ -45,6 +45,7 @@ public:
                    QString *errorOut = nullptr);
 
     void reset();
+    void flush();
 
     bool decodeChunk(const QByteArray &payload,
                      QByteArray &pcmOut,
@@ -80,6 +81,7 @@ private:
     int m_outputBitDepth = 16;
 
     QByteArray m_flacHeader;
+    QByteArray m_flacPending;
     QByteArray m_flacCombinedScratch;
     QByteArray m_chunkScratch;
     std::vector<int32_t> m_s32Scratch;

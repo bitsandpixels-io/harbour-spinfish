@@ -9,6 +9,15 @@ Page {
 
     allowedOrientations: Orientation.All
 
+    onStatusChanged: {
+        if (status === PageStatus.Active
+                && !appController.connected
+                && !appController.discovery.scanning
+                && appController.discovery.servers.length === 0) {
+            appController.discovery.startDiscovery()
+        }
+    }
+
     function submitConnect() {
         if (appController.busy || serverUrlField.text.length === 0) {
             return

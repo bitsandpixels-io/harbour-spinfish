@@ -102,6 +102,8 @@ add_library(harbour_ma_core STATIC
     src/platform/KeepAliveManager.cpp
     src/platform/MprisAdapter.h
     src/platform/MprisAdapter.cpp
+    src/platform/SystemVolumeController.h
+    src/platform/SystemVolumeController.cpp
     src/sendspin/AudioDecoder.h
     src/sendspin/AudioDecoder.cpp
     src/sendspin/AudioOutputSink.h

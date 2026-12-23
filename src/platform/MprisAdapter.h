@@ -8,6 +8,7 @@ namespace ma {
 class MaClient;
 class MaImageProvider;
 class PlayerListModel;
+class SendspinPlayer;
 
 /**
  * @brief Bridges active Music Assistant playback state and artwork cache
@@ -53,10 +54,12 @@ public:
 
     explicit MprisAdapter(PlayerListModel *players,
                           MaClient *client,
+                          SendspinPlayer *sendspin = nullptr,
                           QObject *parent = nullptr);
     ~MprisAdapter() override;
 
     void setImageProvider(MaImageProvider *provider);
+    QString targetPlayerId() const;
 
     int playbackStatus() const;
     bool canControl() const;
@@ -97,17 +100,39 @@ signals:
     void commandError(const QString &error);
 
 private slots:
-    void onActiveMediaChanged();
-    void onActiveProgressChanged();
+    void onTargetStateUpdated();
 
 private:
     void refreshArtUrl();
 
     PlayerListModel *m_players = nullptr;
     MaClient *m_client = nullptr;
+    SendspinPlayer *m_sendspin = nullptr;
     MaImageProvider *m_imageProvider = nullptr;
     QString m_lastArtKey;
     QString m_cachedArtUrl;
+
+    struct Snapshot {
+        int playbackStatus = Stopped;
+        bool canControl = false;
+        bool canPlay = false;
+        bool canPause = false;
+        bool canGoNext = false;
+        bool canGoPrevious = false;
+        bool canSeek = false;
+        bool hasShuffle = false;
+        bool hasLoopStatus = false;
+        bool shuffle = false;
+        int loopStatus = LoopNone;
+        double volume = 0.0;
+        qlonglong durationUs = 0;
+        QString title;
+        QString artist;
+        QString album;
+        QString artUrl;
+        QString trackId;
+    };
+    Snapshot m_lastSnapshot;
 };
 
 } // namespace ma

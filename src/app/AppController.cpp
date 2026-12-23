@@ -66,8 +66,8 @@ AppController::AppController(QObject *parent)
     , m_maClient(new MaClient(m_wsTransport.get(), this))
     , m_playerModel(new PlayerListModel(m_maClient.get(), m_settings.get(), this))
     , m_queueModel(new QueueListModel(m_maClient.get(), m_playerModel.get(), this))
-    , m_mprisAdapter(new MprisAdapter(m_playerModel.get(), m_maClient.get(), this))
     , m_sendspinPlayer(new SendspinPlayer(m_settings.get(), m_secrets.get(), this))
+    , m_mprisAdapter(new MprisAdapter(m_playerModel.get(), m_maClient.get(), m_sendspinPlayer.get(), this))
     , m_keepAlive(new KeepAliveManager(this))
     , m_bluetoothMonitor(new BluetoothMonitor(m_settings.get(), m_sendspinPlayer.get(), this))
 {
@@ -87,6 +87,15 @@ AppController::AppController(QObject *parent)
     });
     connect(m_sendspinPlayer.get(), &SendspinPlayer::interruptedBySystem,
             m_mprisAdapter.get(), &MprisAdapter::handlePause);
+    connect(m_sendspinPlayer.get(), &SendspinPlayer::localVolumeSyncRequested,
+            this, [this](int volumePercent) {
+        const QString localId = m_playerModel->localPlayerId();
+        if (!localId.isEmpty()
+            && m_maClient->state() == MaClient::ClientState::Ready
+            && m_playerModel->volumeForPlayer(localId) != volumePercent) {
+            m_playerModel->setVolume(localId, volumePercent);
+        }
+    });
     connect(m_bluetoothMonitor.get(), &BluetoothMonitor::autoPauseRequested,
             m_mprisAdapter.get(), &MprisAdapter::handlePause);
     connect(m_maClient.get(), &MaClient::stateChanged,
@@ -566,6 +575,7 @@ void AppController::disconnectAndLogout()
     setBusy(false);
     setStatusText(QString());
     setErrorMessage(QString());
+    m_discovery->startDiscovery();
 }
 
 QString AppController::artworkImageSource(const QString &imageKey) const

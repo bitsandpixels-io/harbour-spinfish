@@ -38,8 +38,9 @@ public:
     Q_INVOKABLE void startDiscovery();
     Q_INVOKABLE void stopDiscovery();
 
-    // Exposed for unit testing DNS-SD response parsing.
+    // Exposed for unit testing DNS-SD response parsing and sender validation.
     void processDatagram(const QByteArray &packet);
+    static bool isSenderOnLocalSubnet(const QHostAddress &sender);
 
 signals:
     void scanningChanged();
@@ -69,7 +70,7 @@ private:
     QByteArray buildHostQuery(const QString &hostName, quint16 qtype, bool unicastResponse) const;
     void parsePacket(const QByteArray &packet);
     static bool readDnsName(const QByteArray &packet, int &offset, QString &outName);
-    static bool isSenderOnLocalSubnet(const QHostAddress &sender);
+    bool isRelevantInstanceName(const QString &rrLower) const;
     static bool isValidLanBaseUrl(const QString &rawUrl, const ServiceRecord &rec);
     void rebuildServerList();
 
@@ -78,6 +79,7 @@ private:
     QTimer m_stopTimer;
     bool m_scanning = false;
     bool m_unicastFallback = false;
+    int m_queryTick = 0;
     QHash<QString, ServiceRecord> m_servicesByInstance;
     QHash<QString, QString> m_hostToIpv4;
     QVariantList m_servers;

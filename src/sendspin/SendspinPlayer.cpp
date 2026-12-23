@@ -4,9 +4,12 @@
 
 #include "app/SecretStore.h"
 #include "app/SettingsStore.h"
+#include "platform/SystemVolumeController.h"
 #include "sendspin/AudioOutputSink.h"
 #include "sendspin/NoiseSession.h"
 #include "sendspin/SendspinWsTransport.h"
+
+#include <opus.h>
 
 #include <QCoreApplication>
 #include <QJsonArray>
@@ -26,6 +29,28 @@ namespace {
 constexpr quint8 kSendspinMsgPlayerAudio = 4;
 constexpr quint8 kSendspinMsgArtworkMin = 8;
 constexpr quint8 kSendspinMsgArtworkMax = 11;
+constexpr quint32 kMaxPlausibleSendAheadUs = 60000000U;
+
+bool isFlacSyncAtOffset(const QByteArray &frame, int offset)
+{
+    if (offset < 0 || offset + 2 > frame.size()) {
+        return false;
+    }
+    const auto b0 = static_cast<unsigned char>(frame.at(offset));
+    const auto b1 = static_cast<unsigned char>(frame.at(offset + 1));
+    return b0 == 0xFF && (b1 & 0xFC) == 0xF8;
+}
+
+qint64 parseServerMicros(const QJsonValue &val)
+{
+    bool ok = false;
+    const qint64 asInt = val.toVariant().toLongLong(&ok);
+    if (ok && asInt > 0) {
+        return asInt;
+    }
+    const double asDouble = val.toDouble(0.0);
+    return (asDouble > 0.0) ? static_cast<qint64>(asDouble) : 0;
+}
 
 void cleanseByteArray(QByteArray &buf)
 {
@@ -92,7 +117,9 @@ void SendspinDecoderWorker::decodeAndPush(const QByteArray &payload,
     if (pcm.isEmpty()) {
         return;
     }
-    const int64_t targetLocalUs = m_clock->serverToLocalUs(serverTimestampUs) + extraDelayUs;
+    const int64_t targetLocalUs = m_clock->isSynchronized()
+                                      ? (m_clock->serverToLocalUs(serverTimestampUs) + extraDelayUs)
+                                      : (m_clock->nowLocalUs() + extraDelayUs);
     m_jitter->push(reinterpret_cast<const uint8_t *>(pcm.constData()),
                    static_cast<size_t>(pcm.size()),
                    targetLocalUs);
@@ -100,6 +127,7 @@ void SendspinDecoderWorker::decodeAndPush(const QByteArray &payload,
 
 void SendspinDecoderWorker::flushStream()
 {
+    m_decoder.flush();
     if (m_jitter) {
         m_jitter->flushFromProducer();
     }
@@ -119,11 +147,21 @@ SendspinPlayer::SendspinPlayer(SettingsStore *settings,
     : QObject(parent)
     , m_settings(settings)
     , m_secrets(secrets)
+    , m_systemVolume(new SystemVolumeController(this))
     , m_transport(new SendspinWsTransport(settings, this))
 {
     m_enabled = m_settings ? m_settings->sendspinEnabled() : true;
     const int bufMs = m_settings ? m_settings->bufferMs() : 250;
     m_totalPlayoutDelayUs.store(static_cast<qint64>(bufMs) * 1000LL, std::memory_order_relaxed);
+
+    m_systemVolume->initialize();
+    if (m_systemVolume->isAvailable()) {
+        m_volume = m_systemVolume->volumePercent();
+    }
+    connect(m_systemVolume, &SystemVolumeController::availableChanged,
+            this, &SendspinPlayer::onSystemVolumeAvailableChanged);
+    connect(m_systemVolume, &SystemVolumeController::systemVolumeChanged,
+            this, &SendspinPlayer::onSystemVolumeChanged);
 
     m_decoderWorker = new SendspinDecoderWorker(&m_jitterBuffer, &m_clockSync, &m_inFlightDecoderFrames);
     m_decoderWorker->moveToThread(&m_decoderThread);
@@ -141,6 +179,16 @@ SendspinPlayer::SendspinPlayer(SettingsStore *settings,
             this, &SendspinPlayer::errorOccurred);
     m_audioThread.start();
     QMetaObject::invokeMethod(m_audioSink, "probeCapabilities", Qt::QueuedConnection);
+    QMetaObject::invokeMethod(m_audioSink,
+                              "setSoftwareVolumeBypass",
+                              Qt::QueuedConnection,
+                              Q_ARG(bool, m_systemVolume->isAvailable()));
+    if (!m_systemVolume->isAvailable()) {
+        QMetaObject::invokeMethod(m_audioSink,
+                                  "setVolume",
+                                  Qt::QueuedConnection,
+                                  Q_ARG(double, static_cast<double>(m_volume) / 100.0));
+    }
 
     connect(m_transport.get(), &ISendspinTransport::connected,
             this, &SendspinPlayer::onTransportConnected);
@@ -165,6 +213,11 @@ SendspinPlayer::SendspinPlayer(SettingsStore *settings,
     m_reconnectTimer.setInterval(4000);
     connect(&m_reconnectTimer, &QTimer::timeout, this, &SendspinPlayer::reconnect);
 
+    m_initialStateFallbackTimer.setSingleShot(true);
+    m_initialStateFallbackTimer.setInterval(750);
+    connect(&m_initialStateFallbackTimer, &QTimer::timeout,
+            this, &SendspinPlayer::onInitialStateFallbackTimeout);
+
     refreshDirectKeySummary();
 }
 
@@ -173,6 +226,7 @@ SendspinPlayer::~SendspinPlayer()
     m_clockTimer.stop();
     m_stateTimer.stop();
     m_reconnectTimer.stop();
+    m_initialStateFallbackTimer.stop();
     m_authToken.fill(QChar(0));
     m_authToken.clear();
     if (m_audioSink) {
@@ -218,6 +272,8 @@ int SendspinPlayer::btSyncOffsetMs() const { return m_btSyncOffsetMs; }
 bool SendspinPlayer::btAudioActive() const { return m_btActive; }
 QString SendspinPlayer::localPublicKeyBase64() const { return m_localPublicKeyBase64; }
 bool SendspinPlayer::hasDirectPairing() const { return m_hasDirectPairing; }
+bool SendspinPlayer::systemVolumeSynced() const { return m_systemVolume && m_systemVolume->isAvailable(); }
+SystemVolumeController *SendspinPlayer::systemVolumeController() const { return m_systemVolume; }
 
 void SendspinPlayer::setServerEndpoint(const QUrl &maBaseUrl, const QString &authToken)
 {
@@ -425,6 +481,22 @@ void SendspinPlayer::refreshDirectKeySummary()
     });
 }
 
+void SendspinPlayer::setLocalVolume(int volumePercent)
+{
+    const int clamped = qBound(0, volumePercent, 100);
+    const bool changed = (m_volume != clamped);
+    applyVolumeToOutput(clamped, true);
+    if (changed) {
+        emit volumeChanged();
+    }
+    if (m_connected && m_initialStateSent) {
+        sendClientState();
+    }
+    if (m_enabled) {
+        emit localVolumeSyncRequested(m_volume);
+    }
+}
+
 void SendspinPlayer::sendControllerCommand(const QString &command)
 {
     if (!m_connected || command.isEmpty()) {
@@ -582,7 +654,8 @@ bool SendspinPlayer::importDirectPeerPairing(const QString &remotePubBase64,
 bool SendspinPlayer::parseAudioBinaryFrame(const QByteArray &frame,
                                            qint64 &serverTimestampUsOut,
                                            quint32 &sendAheadUsOut,
-                                           QByteArray &payloadOut)
+                                           QByteArray &payloadOut,
+                                           int headerSizeHint)
 {
     if (frame.isEmpty()) {
         return false;
@@ -590,6 +663,24 @@ bool SendspinPlayer::parseAudioBinaryFrame(const QByteArray &frame,
     const quint8 msgType = static_cast<quint8>(frame.at(0));
     if (msgType != kSendspinMsgPlayerAudio) {
         return false;
+    }
+    if (headerSizeHint == 9) {
+        if (frame.size() < 9) {
+            return false;
+        }
+        serverTimestampUsOut = qFromBigEndian<qint64>(reinterpret_cast<const uchar *>(frame.constData() + 1));
+        sendAheadUsOut = 0;
+        payloadOut = frame.mid(9);
+        return true;
+    }
+    if (headerSizeHint == 13) {
+        if (frame.size() < 13) {
+            return false;
+        }
+        serverTimestampUsOut = qFromBigEndian<qint64>(reinterpret_cast<const uchar *>(frame.constData() + 1));
+        sendAheadUsOut = qFromBigEndian<quint32>(reinterpret_cast<const uchar *>(frame.constData() + 9));
+        payloadOut = frame.mid(13);
+        return true;
     }
     if (frame.size() >= 13) {
         serverTimestampUsOut = qFromBigEndian<qint64>(reinterpret_cast<const uchar *>(frame.constData() + 1));
@@ -607,9 +698,68 @@ bool SendspinPlayer::parseAudioBinaryFrame(const QByteArray &frame,
     return false;
 }
 
+int SendspinPlayer::detectAudioHeaderBytes(const QByteArray &frame) const
+{
+    if (frame.size() < 9) {
+        return 0;
+    }
+    if (frame.size() < 13) {
+        return 9;
+    }
+    const quint32 candAhead = qFromBigEndian<quint32>(reinterpret_cast<const uchar *>(frame.constData() + 9));
+    const bool plausibleAhead = (candAhead <= kMaxPlausibleSendAheadUs || candAhead == 0xFFFFFFFFU);
+
+    if (m_activeCodec == QLatin1String("flac")) {
+        const bool sync9 = isFlacSyncAtOffset(frame, 9);
+        const bool sync13 = isFlacSyncAtOffset(frame, 13);
+        if (sync9 && !sync13) {
+            return 9;
+        }
+        if (sync13 && !sync9) {
+            return 13;
+        }
+        if (sync9 && sync13) {
+            return plausibleAhead ? 13 : 9;
+        }
+        return plausibleAhead ? 0 : 9;
+    }
+
+    if (m_activeCodec == QLatin1String("opus")) {
+        const int nb9 = opus_packet_get_nb_frames(
+            reinterpret_cast<const unsigned char *>(frame.constData() + 9), frame.size() - 9);
+        const int nb13 = (frame.size() > 13)
+                             ? opus_packet_get_nb_frames(
+                                   reinterpret_cast<const unsigned char *>(frame.constData() + 13),
+                                   frame.size() - 13)
+                             : 0;
+        if (!plausibleAhead && nb9 > 0) {
+            return 9;
+        }
+        if (nb13 > 0) {
+            return 13;
+        }
+        if (nb9 > 0) {
+            return 9;
+        }
+        return 0;
+    }
+
+    // PCM: non-silent little-endian PCM samples at bytes 9..12 almost always exceed 60s when read as BE uint32.
+    if (!plausibleAhead) {
+        return 9;
+    }
+    if (candAhead > 0) {
+        return 13;
+    }
+    return 0;
+}
+
 void SendspinPlayer::onTransportConnected()
 {
     m_connected = true;
+    m_serverHelloReceived = false;
+    m_initialStateSent = false;
+    m_initialStateFallbackTimer.stop();
     m_clockSync.reset();
     m_clockSamplesSent = 0;
     setStatusText(tr("Handshaking Sendspin..."));
@@ -626,6 +776,9 @@ void SendspinPlayer::onTransportDisconnected(const QString &reason)
 {
     m_clockTimer.stop();
     m_stateTimer.stop();
+    m_initialStateFallbackTimer.stop();
+    m_serverHelloReceived = false;
+    m_initialStateSent = false;
     handleStreamEnd();
     m_connected = false;
     setPlaying(false);
@@ -648,9 +801,13 @@ void SendspinPlayer::onTransportText(const QString &json)
     const QJsonObject payload = obj.value(QStringLiteral("payload")).toObject();
 
     if (type == QLatin1String("server/hello")) {
+        m_serverHelloReceived = true;
         setStatusText(tr("Ready"));
         emit connectionStateChanged();
-        sendClientState();
+        maybeSendInitialClientState();
+        if (!m_initialStateSent) {
+            m_initialStateFallbackTimer.start();
+        }
     } else if (type == QLatin1String("server/time")) {
         handleServerTime(payload);
     } else if (type == QLatin1String("stream/start")) {
@@ -673,10 +830,14 @@ void SendspinPlayer::onTransportBinary(const QByteArray &data)
     }
     const quint8 msgType = static_cast<quint8>(data.at(0));
     if (msgType == kSendspinMsgPlayerAudio) {
+        if (m_detectedAudioHeaderBytes == 0) {
+            m_detectedAudioHeaderBytes = detectAudioHeaderBytes(data);
+        }
+        const int headerHint = (m_detectedAudioHeaderBytes != 0) ? m_detectedAudioHeaderBytes : 13;
         qint64 serverTsUs = 0;
         quint32 sendAheadUs = 0;
         QByteArray payload;
-        if (!parseAudioBinaryFrame(data, serverTsUs, sendAheadUs, payload)) {
+        if (!parseAudioBinaryFrame(data, serverTsUs, sendAheadUs, payload, headerHint)) {
             return;
         }
         const int queued = m_inFlightDecoderFrames.load(std::memory_order_acquire);
@@ -709,7 +870,9 @@ void SendspinPlayer::onTransportError(const QString &error)
 
 void SendspinPlayer::onOnlineStateChanged(bool isOnline)
 {
-    m_clockSync.reset();
+    if (!m_connected) {
+        m_clockSync.reset();
+    }
     if (isOnline && m_shouldBeConnected && m_enabled && !m_connected && m_maBaseUrl.isValid()) {
         reconnect();
     } else if (isOnline && m_connected) {
@@ -730,8 +893,11 @@ void SendspinPlayer::onClockTimer()
 
 void SendspinPlayer::onStateTimer()
 {
-    sendClientState();
-    emit telemetryChanged();
+    if (m_initialStateSent || m_clockSync.isSynchronized()) {
+        m_initialStateSent = true;
+        sendClientState();
+        emit telemetryChanged();
+    }
 }
 
 void SendspinPlayer::onSystemAudioInterrupted()
@@ -741,6 +907,96 @@ void SendspinPlayer::onSystemAudioInterrupted()
         setPlaying(false);
     }
     emit interruptedBySystem();
+}
+
+void SendspinPlayer::onSystemVolumeAvailableChanged()
+{
+    const bool avail = m_systemVolume && m_systemVolume->isAvailable();
+    if (m_audioSink) {
+        QMetaObject::invokeMethod(m_audioSink,
+                                  "setSoftwareVolumeBypass",
+                                  Qt::QueuedConnection,
+                                  Q_ARG(bool, avail));
+    }
+    if (avail) {
+        const int sysVol = m_systemVolume->volumePercent();
+        if (m_volume != sysVol) {
+            m_volume = sysVol;
+            emit volumeChanged();
+        }
+        if (m_connected && m_initialStateSent) {
+            sendClientState();
+        }
+    }
+    emit systemVolumeSyncedChanged();
+}
+
+void SendspinPlayer::onSystemVolumeChanged(int percent)
+{
+    const int clamped = qBound(0, percent, 100);
+    bool changed = (m_volume != clamped);
+    m_volume = clamped;
+    if (m_muted && clamped > 0) {
+        m_muted = false;
+        if (m_audioSink) {
+            QMetaObject::invokeMethod(m_audioSink,
+                                      "setMuted",
+                                      Qt::QueuedConnection,
+                                      Q_ARG(bool, false));
+        }
+        changed = true;
+    }
+    if (changed) {
+        emit volumeChanged();
+    }
+    if (m_connected && m_initialStateSent) {
+        sendClientState();
+    }
+    if (m_enabled) {
+        emit localVolumeSyncRequested(m_volume);
+    }
+}
+
+void SendspinPlayer::onInitialStateFallbackTimeout()
+{
+    if (m_connected && m_serverHelloReceived && !m_initialStateSent) {
+        m_initialStateSent = true;
+        sendClientState();
+    }
+}
+
+void SendspinPlayer::maybeSendInitialClientState()
+{
+    if (!m_connected || !m_serverHelloReceived || m_initialStateSent) {
+        return;
+    }
+    if (m_clockSync.isSynchronized()) {
+        m_initialStateFallbackTimer.stop();
+        m_initialStateSent = true;
+        sendClientState();
+    }
+}
+
+void SendspinPlayer::applyVolumeToOutput(int volumePercent, bool updateSystem)
+{
+    const int clamped = qBound(0, volumePercent, 100);
+    m_volume = clamped;
+    if (m_systemVolume && m_systemVolume->isAvailable()) {
+        if (updateSystem) {
+            m_systemVolume->setVolumePercent(clamped);
+        }
+        if (m_audioSink) {
+            QMetaObject::invokeMethod(m_audioSink,
+                                      "setSoftwareVolumeBypass",
+                                      Qt::QueuedConnection,
+                                      Q_ARG(bool, true));
+        }
+    } else if (m_audioSink) {
+        QMetaObject::invokeMethod(m_audioSink,
+                                  "setVolume",
+                                  Qt::QueuedConnection,
+                                  Q_ARG(double, static_cast<double>(clamped) / 100.0));
+    }
 }
 
 void SendspinPlayer::sendJson(const QJsonObject &obj)
@@ -799,7 +1055,7 @@ void SendspinPlayer::sendClientHello()
 
     QJsonObject playerSupport;
     playerSupport.insert(QStringLiteral("supported_formats"), formats);
-    playerSupport.insert(QStringLiteral("buffer_capacity"), bufMs * 1024);
+    playerSupport.insert(QStringLiteral("buffer_capacity"), qMax(bufMs * 1024, 524288));
     playerSupport.insert(QStringLiteral("supported_commands"), QJsonArray{
         QStringLiteral("volume"), QStringLiteral("mute")
     });
@@ -884,10 +1140,23 @@ void SendspinPlayer::handleStreamStart(const QJsonObject &payload)
     const QByteArray codecHeader = QByteArray::fromBase64(
         playerStream.value(QStringLiteral("codec_header")).toString().toLatin1());
 
-    const int outputBits = (bitDepth >= 24 && m_audioSink && m_audioSink->supports32Bit()) ? 32 : 16;
+    int outputBits = 16;
+    if (m_audioSink && m_audioThread.isRunning()) {
+        QMetaObject::invokeMethod(m_audioSink,
+                                  "negotiateOutputBitsForStream",
+                                  Qt::BlockingQueuedConnection,
+                                  Q_RETURN_ARG(int, outputBits),
+                                  Q_ARG(int, sampleRate),
+                                  Q_ARG(int, channels),
+                                  Q_ARG(int, bitDepth));
+    } else {
+        outputBits = AudioOutputSink::negotiateOutputBits(sampleRate, channels, bitDepth);
+    }
     const int bufMs = m_settings ? m_settings->bufferMs() : 250;
     m_totalPlayoutDelayUs.store(static_cast<qint64>(bufMs + m_btSyncOffsetMs) * 1000LL,
                                 std::memory_order_relaxed);
+    m_activeCodec = codec;
+    m_detectedAudioHeaderBytes = 0;
 
     QMetaObject::invokeMethod(m_decoderWorker,
                               "configureStream",
@@ -926,6 +1195,8 @@ void SendspinPlayer::handleStreamEnd()
         return;
     }
     m_streamActive = false;
+    m_activeCodec.clear();
+    m_detectedAudioHeaderBytes = 0;
     setPlaying(false);
     m_activeCodecBadge.clear();
     emit streamInfoChanged();
@@ -939,25 +1210,39 @@ void SendspinPlayer::handleServerCommand(const QJsonObject &payload)
     const QString cmd = playerCmd.value(QStringLiteral("command")).toString();
     bool changed = false;
 
-    if (cmd == QLatin1String("volume") && playerCmd.contains(QStringLiteral("volume"))) {
-        m_volume = qBound(0, playerCmd.value(QStringLiteral("volume")).toInt(m_volume), 100);
-        QMetaObject::invokeMethod(m_audioSink,
-                                  "setVolume",
-                                  Qt::QueuedConnection,
-                                  Q_ARG(double, static_cast<double>(m_volume) / 100.0));
-        changed = true;
-    } else if (cmd == QLatin1String("mute") && playerCmd.contains(QStringLiteral("muted"))) {
-        m_muted = playerCmd.value(QStringLiteral("muted")).toBool(m_muted);
-        QMetaObject::invokeMethod(m_audioSink,
-                                  "setMuted",
-                                  Qt::QueuedConnection,
-                                  Q_ARG(bool, m_muted));
-        changed = true;
+    if (cmd == QLatin1String("volume")) {
+        const QString volKey = playerCmd.contains(QStringLiteral("volume"))
+                                   ? QStringLiteral("volume")
+                                   : (playerCmd.contains(QStringLiteral("value")) ? QStringLiteral("value") : QString());
+        if (!volKey.isEmpty()) {
+            const int nextVol = qBound(0, playerCmd.value(volKey).toInt(m_volume), 100);
+            if (nextVol != m_volume) {
+                applyVolumeToOutput(nextVol, true);
+                changed = true;
+            }
+        }
+    } else if (cmd == QLatin1String("mute")) {
+        const QString muteKey = playerCmd.contains(QStringLiteral("muted"))
+                                    ? QStringLiteral("muted")
+                                    : (playerCmd.contains(QStringLiteral("mute")) ? QStringLiteral("mute") : QString());
+        if (!muteKey.isEmpty()) {
+            m_muted = playerCmd.value(muteKey).toBool(m_muted);
+            if (m_audioSink) {
+                QMetaObject::invokeMethod(m_audioSink,
+                                          "setMuted",
+                                          Qt::QueuedConnection,
+                                          Q_ARG(bool, m_muted));
+            }
+            changed = true;
+        }
     }
 
     if (changed) {
         emit volumeChanged();
-        sendClientState();
+        if (m_connected) {
+            m_initialStateSent = true;
+            sendClientState();
+        }
     }
 }
 
@@ -972,11 +1257,12 @@ void SendspinPlayer::handleServerState(const QJsonObject &payload)
 void SendspinPlayer::handleServerTime(const QJsonObject &payload)
 {
     const int64_t t4 = m_clockSync.nowLocalUs();
-    const int64_t t1 = static_cast<int64_t>(payload.value(QStringLiteral("client_transmitted")).toDouble(0.0));
-    const int64_t t2 = static_cast<int64_t>(payload.value(QStringLiteral("server_received")).toDouble(0.0));
-    const int64_t t3 = static_cast<int64_t>(payload.value(QStringLiteral("server_transmitted")).toDouble(0.0));
+    const int64_t t1 = parseServerMicros(payload.value(QStringLiteral("client_transmitted")));
+    const int64_t t2 = parseServerMicros(payload.value(QStringLiteral("server_received")));
+    const int64_t t3 = parseServerMicros(payload.value(QStringLiteral("server_transmitted")));
     if (t1 > 0 && t2 > 0 && t3 > 0) {
         m_clockSync.addSample(t1, t2, t3, t4);
+        maybeSendInitialClientState();
         emit telemetryChanged();
     }
 }

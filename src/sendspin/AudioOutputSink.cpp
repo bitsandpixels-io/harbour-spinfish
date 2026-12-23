@@ -72,7 +72,12 @@ AudioOutputSink::AudioOutputSink(JitterBuffer *jitter,
     : QObject(parent)
     , m_jitter(jitter)
     , m_clock(clock)
+    , m_suspendDebounceTimer(this)
 {
+    m_suspendDebounceTimer.setSingleShot(true);
+    m_suspendDebounceTimer.setInterval(400);
+    connect(&m_suspendDebounceTimer, &QTimer::timeout,
+            this, &AudioOutputSink::onSuspendDebounceTimeout);
 }
 
 AudioOutputSink::~AudioOutputSink()
@@ -118,6 +123,13 @@ void AudioOutputSink::probeCapabilities()
     m_supports32Bit.store(sup32, std::memory_order_release);
 }
 
+int AudioOutputSink::negotiateOutputBitsForStream(int sampleRate, int channels, int requestedBits)
+{
+    const int bits = negotiateOutputBits(sampleRate, channels, requestedBits);
+    m_supports32Bit.store(bits == 32, std::memory_order_release);
+    return bits;
+}
+
 void AudioOutputSink::startStream(int sampleRate, int channels, int outputBits, int bufferMs)
 {
     stopStream();
@@ -135,7 +147,11 @@ void AudioOutputSink::startStream(int sampleRate, int channels, int outputBits, 
     fmt.setSampleType(QAudioFormat::SignedInt);
 
     QAudioDeviceInfo dev = QAudioDeviceInfo::defaultOutputDevice();
-    if (!dev.isNull() && !dev.isFormatSupported(fmt)) {
+    if (dev.isNull()) {
+        emit audioError(tr("No audio output device available"));
+        return;
+    }
+    if (!dev.isFormatSupported(fmt)) {
         if (bits == 32) {
             fmt.setSampleSize(16);
             bits = 16;
@@ -159,6 +175,8 @@ void AudioOutputSink::startStream(int sampleRate, int channels, int outputBits, 
     }
 
     m_expectingStop = false;
+    m_hasBeenActive = false;
+    m_suspendDebounceTimer.stop();
     m_audioOutput.reset(new QAudioOutput(dev, fmt, this));
     // Keep PulseAudio internal buffer modest (<= 120 ms) while JitterBuffer holds the main cushion.
     const int deviceBufferMs = std::max(40, std::min(120, bufferMs / 2));
@@ -187,6 +205,8 @@ void AudioOutputSink::startStream(int sampleRate, int channels, int outputBits, 
 void AudioOutputSink::stopStream()
 {
     m_expectingStop = true;
+    m_hasBeenActive = false;
+    m_suspendDebounceTimer.stop();
     if (m_audioOutput) {
         disconnect(m_audioOutput.get(), &QAudioOutput::stateChanged,
                    this, &AudioOutputSink::onAudioStateChanged);
@@ -212,12 +232,24 @@ void AudioOutputSink::setMuted(bool muted)
     applyEffectiveVolume();
 }
 
+void AudioOutputSink::setSoftwareVolumeBypass(bool bypass)
+{
+    m_softwareVolumeBypass = bypass;
+    applyEffectiveVolume();
+}
+
 void AudioOutputSink::applyEffectiveVolume()
 {
     if (!m_audioOutput) {
         return;
     }
-    m_audioOutput->setVolume(m_muted ? 0.0 : m_linearVolume);
+    if (m_muted) {
+        m_audioOutput->setVolume(0.0);
+    } else if (m_softwareVolumeBypass) {
+        m_audioOutput->setVolume(1.0);
+    } else {
+        m_audioOutput->setVolume(m_linearVolume);
+    }
 }
 
 void AudioOutputSink::onAudioStateChanged(QAudio::State state)
@@ -225,9 +257,33 @@ void AudioOutputSink::onAudioStateChanged(QAudio::State state)
     if (m_expectingStop) {
         return;
     }
+    if (state == QAudio::ActiveState) {
+        m_hasBeenActive = true;
+        m_suspendDebounceTimer.stop();
+        return;
+    }
     if (state == QAudio::SuspendedState) {
+        if (m_hasBeenActive && !m_suspendDebounceTimer.isActive()) {
+            m_suspendDebounceTimer.start();
+        }
+        return;
+    }
+    if (state == QAudio::StoppedState
+        && m_hasBeenActive
+        && m_audioOutput
+        && m_audioOutput->error() != QAudio::NoError
+        && m_audioOutput->error() != QAudio::UnderrunError) {
+        m_suspendDebounceTimer.stop();
         emit interruptedBySystem();
-    } else if (state == QAudio::StoppedState && m_audioOutput && m_audioOutput->error() != QAudio::NoError) {
+    }
+}
+
+void AudioOutputSink::onSuspendDebounceTimeout()
+{
+    if (m_expectingStop || !m_hasBeenActive || !m_audioOutput) {
+        return;
+    }
+    if (m_audioOutput->state() == QAudio::SuspendedState) {
         emit interruptedBySystem();
     }
 }

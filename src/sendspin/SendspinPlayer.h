@@ -20,6 +20,7 @@ class AudioOutputSink;
 class SecretStore;
 class SendspinWsTransport;
 class SettingsStore;
+class SystemVolumeController;
 
 /**
  * @brief Thread-2 worker that configures AudioDecoder, decodes incoming chunks,
@@ -78,6 +79,7 @@ class SendspinPlayer : public QObject
     Q_PROPERTY(bool btAudioActive READ btAudioActive NOTIFY btSyncOffsetChanged)
     Q_PROPERTY(QString localPublicKeyBase64 READ localPublicKeyBase64 NOTIFY directKeysChanged)
     Q_PROPERTY(bool hasDirectPairing READ hasDirectPairing NOTIFY directKeysChanged)
+    Q_PROPERTY(bool systemVolumeSynced READ systemVolumeSynced NOTIFY systemVolumeSyncedChanged)
 
 public:
     static constexpr int kMaxDecoderQueueDepth = 64;
@@ -103,6 +105,8 @@ public:
     bool btAudioActive() const;
     QString localPublicKeyBase64() const;
     bool hasDirectPairing() const;
+    bool systemVolumeSynced() const;
+    SystemVolumeController *systemVolumeController() const;
 
     void setServerEndpoint(const QUrl &maBaseUrl, const QString &authToken);
     void disconnectSession();
@@ -111,6 +115,7 @@ public:
     void updateBufferTargetMs(int bufferMs);
 
     Q_INVOKABLE void reconnect();
+    Q_INVOKABLE void setLocalVolume(int volumePercent);
     Q_INVOKABLE void sendControllerCommand(const QString &command);
     Q_INVOKABLE bool generateAndSaveDirectKeys();
     Q_INVOKABLE bool importDirectPeerPairing(const QString &remotePubBase64,
@@ -120,7 +125,8 @@ public:
     static bool parseAudioBinaryFrame(const QByteArray &frame,
                                       qint64 &serverTimestampUsOut,
                                       quint32 &sendAheadUsOut,
-                                      QByteArray &payloadOut);
+                                      QByteArray &payloadOut,
+                                      int headerSizeHint = 0);
 
 signals:
     void enabledChanged();
@@ -128,6 +134,8 @@ signals:
     void playbackStateChanged();
     void streamInfoChanged();
     void volumeChanged();
+    void localVolumeSyncRequested(int volumePercent);
+    void systemVolumeSyncedChanged();
     void telemetryChanged();
     void btSyncOffsetChanged();
     void directKeysChanged();
@@ -152,6 +160,9 @@ private slots:
     void onClockTimer();
     void onStateTimer();
     void onSystemAudioInterrupted();
+    void onSystemVolumeAvailableChanged();
+    void onSystemVolumeChanged(int percent);
+    void onInitialStateFallbackTimeout();
 
 private:
     void loadDirectCredentialsAndConnect(const QUrl &url, quint64 connGen);
@@ -160,6 +171,9 @@ private:
     void sendClientHello();
     void sendClientTime();
     void sendClientState();
+    void maybeSendInitialClientState();
+    int detectAudioHeaderBytes(const QByteArray &frame) const;
+    void applyVolumeToOutput(int volumePercent, bool updateSystem);
     void handleStreamStart(const QJsonObject &payload);
     void handleStreamClear();
     void handleStreamEnd();
@@ -172,6 +186,7 @@ private:
 
     SettingsStore *m_settings = nullptr;
     SecretStore *m_secrets = nullptr;
+    SystemVolumeController *m_systemVolume = nullptr;
     std::unique_ptr<SendspinWsTransport> m_transport;
 
     ClockSyncFilter m_clockSync;
@@ -190,11 +205,15 @@ private:
     bool m_connected = false;
     bool m_playing = false;
     bool m_streamActive = false;
+    bool m_serverHelloReceived = false;
+    bool m_initialStateSent = false;
     quint64 m_connectGeneration = 0;
     QString m_statusText;
+    QString m_activeCodec;
     QString m_activeCodecBadge;
     QString m_localPublicKeyBase64;
     bool m_hasDirectPairing = false;
+    int m_detectedAudioHeaderBytes = 0;
 
     int m_volume = 100;
     bool m_muted = false;
@@ -205,6 +224,7 @@ private:
     QTimer m_clockTimer;
     QTimer m_stateTimer;
     QTimer m_reconnectTimer;
+    QTimer m_initialStateFallbackTimer;
     int m_clockSamplesSent = 0;
 };
 

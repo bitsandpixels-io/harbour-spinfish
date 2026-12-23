@@ -5,12 +5,21 @@
 #include "ma/PlayerListModel.h"
 #include "platform/BluetoothMonitor.h"
 #include "platform/MprisAdapter.h"
+#include "platform/SystemVolumeController.h"
 #include "sendspin/SendspinPlayer.h"
 #include "transport/IMaTransport.h"
 
+#include <QAudioDeviceInfo>
 #include <QCoreApplication>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSignalSpy>
 #include <QStandardPaths>
+#include <QtEndian>
+#include <QWebSocket>
+#include <QWebSocketServer>
 
 namespace {
 
@@ -91,6 +100,192 @@ private slots:
         QCOMPARE(mpris.playbackStatus(), static_cast<int>(ma::MprisAdapter::Stopped));
         QCOMPARE(mpris.canControl(), false);
         QCOMPARE(mpris.loopStatus(), static_cast<int>(ma::MprisAdapter::LoopNone));
+    }
+
+    void systemVolumeStepConversion()
+    {
+        QCOMPARE(ma::SystemVolumeController::stepToPercent(0, 0), 0);
+        QCOMPARE(ma::SystemVolumeController::stepToPercent(0, 1), 0);
+        QCOMPARE(ma::SystemVolumeController::stepToPercent(0, 20), 0);
+        QCOMPARE(ma::SystemVolumeController::stepToPercent(19, 20), 100);
+        QCOMPARE(ma::SystemVolumeController::stepToPercent(25, 20), 100);
+        QCOMPARE(ma::SystemVolumeController::stepToPercent(10, 20), 53);
+
+        QCOMPARE(ma::SystemVolumeController::percentToStep(0, 20), uint(0));
+        QCOMPARE(ma::SystemVolumeController::percentToStep(-5, 20), uint(0));
+        QCOMPARE(ma::SystemVolumeController::percentToStep(100, 20), uint(19));
+        QCOMPARE(ma::SystemVolumeController::percentToStep(120, 20), uint(19));
+        QCOMPARE(ma::SystemVolumeController::percentToStep(50, 20), uint(10));
+    }
+
+    void mprisTiesToLocalPlayerWhenEnabled()
+    {
+        ma::SettingsStore settings;
+        settings.setSendspinEnabled(true);
+        const QString localId = settings.clientId();
+
+        DummyTransport transport;
+        ma::MaClient client(&transport);
+        ma::PlayerListModel players(&client, &settings);
+        ma::SendspinPlayer sendspin(&settings);
+        sendspin.setLocalVolume(42);
+        ma::MprisAdapter mpris(&players, &client, &sendspin);
+
+        // Inject server/info + players/all + player_queues/all responses into MaClient.
+        QJsonObject remotePlayer{
+            {QStringLiteral("player_id"), QStringLiteral("living_room")},
+            {QStringLiteral("name"), QStringLiteral("Living Room")},
+            {QStringLiteral("available"), true},
+            {QStringLiteral("powered"), true},
+            {QStringLiteral("playback_state"), QStringLiteral("paused")},
+            {QStringLiteral("volume_level"), 85},
+            {QStringLiteral("active_source"), QStringLiteral("living_room")}
+        };
+        QJsonObject localPlayer{
+            {QStringLiteral("player_id"), localId},
+            {QStringLiteral("name"), QStringLiteral("Sailfish OS")},
+            {QStringLiteral("available"), true},
+            {QStringLiteral("powered"), true},
+            {QStringLiteral("playback_state"), QStringLiteral("playing")},
+            {QStringLiteral("volume_level"), 42},
+            {QStringLiteral("active_source"), localId}
+        };
+        QJsonObject remoteQueue{
+            {QStringLiteral("queue_id"), QStringLiteral("living_room")},
+            {QStringLiteral("state"), QStringLiteral("paused")},
+            {QStringLiteral("items"), 1},
+            {QStringLiteral("current_item"), QJsonObject{
+                {QStringLiteral("name"), QStringLiteral("Remote Track")},
+                {QStringLiteral("media_item"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Remote Track")}}}
+            }}
+        };
+        QJsonObject localQueue{
+            {QStringLiteral("queue_id"), localId},
+            {QStringLiteral("state"), QStringLiteral("playing")},
+            {QStringLiteral("items"), 2},
+            {QStringLiteral("current_item"), QJsonObject{
+                {QStringLiteral("name"), QStringLiteral("Phone Track")},
+                {QStringLiteral("duration"), 240.0},
+                {QStringLiteral("media_item"), QJsonObject{
+                    {QStringLiteral("name"), QStringLiteral("Phone Track")},
+                    {QStringLiteral("uri"), QStringLiteral("library://track/1")}
+                }}
+            }}
+        };
+
+        auto emitEvent = [&](const QString &ev, const QJsonValue &data) {
+            const QJsonObject msg{{QStringLiteral("event"), ev}, {QStringLiteral("data"), data}};
+            QMetaObject::invokeMethod(&transport, "textMessageReceived",
+                                      Q_ARG(QString, QString::fromUtf8(QJsonDocument(msg).toJson(QJsonDocument::Compact))));
+        };
+        emitEvent(QStringLiteral("player_added"), remotePlayer);
+        emitEvent(QStringLiteral("player_added"), localPlayer);
+        emitEvent(QStringLiteral("queue_added"), remoteQueue);
+        emitEvent(QStringLiteral("queue_added"), localQueue);
+
+        // Select the remote player in the UI; MPRIS must STILL stay tied to the local player.
+        players.selectPlayer(QStringLiteral("living_room"));
+        QCOMPARE(players.activePlayerId(), QStringLiteral("living_room"));
+        QCOMPARE(mpris.targetPlayerId(), localId);
+        QCOMPARE(mpris.playbackStatus(), static_cast<int>(ma::MprisAdapter::Playing));
+        QCOMPARE(mpris.title(), QStringLiteral("Phone Track"));
+        QVERIFY(qAbs(mpris.volume() - 0.42) < 0.01);
+
+        // Disabling local playback falls back to the active UI selection.
+        sendspin.setEnabled(false);
+        QCOMPARE(mpris.targetPlayerId(), QStringLiteral("living_room"));
+        QCOMPARE(mpris.playbackStatus(), static_cast<int>(ma::MprisAdapter::Paused));
+        QCOMPARE(mpris.title(), QStringLiteral("Remote Track"));
+    }
+
+    void sendspinLoopbackStreamsAudioAndSyncsVolume()
+    {
+        QWebSocketServer server(QStringLiteral("mock-sendspin"), QWebSocketServer::NonSecureMode);
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+        QWebSocket *serverSock = nullptr;
+        QStringList receivedText;
+        QObject::connect(&server, &QWebSocketServer::newConnection, this, [&]() {
+            serverSock = server.nextPendingConnection();
+            QObject::connect(serverSock, &QWebSocket::textMessageReceived, this, [&](const QString &txt) {
+                receivedText.append(txt);
+                const QJsonObject obj = QJsonDocument::fromJson(txt.toUtf8()).object();
+                const QString type = obj.value(QStringLiteral("type")).toString();
+                if (type == QLatin1String("auth")) {
+                    serverSock->sendTextMessage(QStringLiteral(R"({"type":"auth_ok"})"));
+                } else if (type == QLatin1String("client/hello")) {
+                    serverSock->sendTextMessage(QStringLiteral(R"({"type":"server/hello","payload":{"version":1}})"));
+                } else if (type == QLatin1String("client/time")) {
+                    const qint64 t1 = obj.value(QStringLiteral("payload")).toObject()
+                                          .value(QStringLiteral("client_transmitted")).toVariant().toLongLong();
+                    QJsonObject resp{
+                        {QStringLiteral("type"), QStringLiteral("server/time")},
+                        {QStringLiteral("payload"), QJsonObject{
+                            {QStringLiteral("client_transmitted"), t1},
+                            {QStringLiteral("server_received"), 500000000LL + t1},
+                            {QStringLiteral("server_transmitted"), 500000100LL + t1}
+                        }}
+                    };
+                    serverSock->sendTextMessage(QString::fromUtf8(QJsonDocument(resp).toJson(QJsonDocument::Compact)));
+                }
+            });
+        });
+
+        ma::SettingsStore settings;
+        settings.setSendspinEnabled(true);
+        settings.setSendspinMode(QStringLiteral("proxy"));
+        ma::SendspinPlayer player(&settings);
+        QSignalSpy volSpy(&player, &ma::SendspinPlayer::volumeChanged);
+        QSignalSpy errSpy(&player, &ma::SendspinPlayer::errorOccurred);
+
+        player.setServerEndpoint(QUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort())),
+                                 QStringLiteral("test-token"));
+
+        QTRY_VERIFY_WITH_TIMEOUT(player.connected() && serverSock != nullptr, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            std::any_of(receivedText.cbegin(), receivedText.cend(), [](const QString &s) {
+                return s.contains(QStringLiteral("client/state"));
+            }),
+            3000);
+
+        // Start a 9-byte-header PCM stream and verify no decoder/audio error occurs.
+        serverSock->sendTextMessage(QStringLiteral(
+            R"({"type":"stream/start","payload":{"player":{"codec":"pcm","sample_rate":48000,"channels":2,"bit_depth":16}}})"));
+
+        QByteArray audio9(9 + 1920, '\0');
+        audio9[0] = char(4);
+        const qint64 serverTs = 500000000LL + player.clockOffsetMs() * 1000LL + 100000LL;
+        qToBigEndian<qint64>(serverTs, reinterpret_cast<uchar *>(audio9.data() + 1));
+        for (int i = 9; i + 1 < audio9.size(); i += 2) {
+            audio9[i] = char(0x00);
+            audio9[i + 1] = char(0x20);
+        }
+        serverSock->sendBinaryMessage(audio9);
+        QTest::qWait(100);
+        QCOMPARE(player.playing(), true);
+        if (!QAudioDeviceInfo::defaultOutputDevice().isNull()) {
+            QCOMPARE(errSpy.count(), 0);
+        }
+
+        // Server volume command with "value" key updates player volume and sends client/state.
+        receivedText.clear();
+        serverSock->sendTextMessage(QStringLiteral(
+            R"({"type":"server/command","payload":{"player":{"command":"volume","value":65}}})"));
+        QTRY_COMPARE_WITH_TIMEOUT(player.volume(), 65, 2000);
+        QVERIFY(volSpy.count() >= 1);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            std::any_of(receivedText.cbegin(), receivedText.cend(), [](const QString &s) {
+                return s.contains(QStringLiteral("client/state")) && s.contains(QStringLiteral("\"volume\":65"));
+            }),
+            2000);
+
+        // Server mute command with "mute" key updates muted state.
+        serverSock->sendTextMessage(QStringLiteral(
+            R"({"type":"server/command","payload":{"player":{"command":"mute","mute":true}}})"));
+        QTRY_COMPARE_WITH_TIMEOUT(player.muted(), true, 2000);
+
+        player.disconnectSession();
+        server.close();
     }
 };
 

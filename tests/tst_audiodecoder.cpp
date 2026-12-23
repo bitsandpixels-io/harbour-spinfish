@@ -144,6 +144,43 @@ private slots:
         QCOMPARE(ts, qint64(1000000));
         QCOMPARE(ahead, quint32(20000));
         QCOMPARE(payload, QByteArray("AUDIO"));
+
+        // 9-byte legacy header parsing
+        QByteArray legacy;
+        legacy.append(char(4));
+        legacy.append(QByteArray::fromHex("00000000000F4240"));
+        legacy.append("LEGACY9");
+        ts = 0;
+        ahead = 999;
+        payload.clear();
+        QVERIFY(ma::SendspinPlayer::parseAudioBinaryFrame(legacy, ts, ahead, payload, 9));
+        QCOMPARE(ts, qint64(1000000));
+        QCOMPARE(ahead, quint32(0));
+        QCOMPARE(payload, QByteArray("LEGACY9"));
+    }
+
+    void decodesSplitFlacChunksAndNonLastHeader()
+    {
+        QByteArray hdr = ma::AudioDecoder::buildFlacStreamInfoHeader(48000, 2, 16);
+        // Clear isLast bit to verify configure() normalizes 42-byte STREAMINFO headers.
+        hdr[4] = static_cast<char>(static_cast<unsigned char>(hdr[4]) & 0x7FU);
+        const QByteArray flacFrame = makeVerbatimFlacFrame(4321, -1234, 64);
+        const int splitAt = flacFrame.size() / 2;
+
+        ma::AudioDecoder dec;
+        QString err;
+        QVERIFY(dec.configure(QStringLiteral("flac"), 48000, 2, 16, hdr, 16, &err));
+
+        QByteArray out1;
+        QVERIFY2(dec.decodeChunk(flacFrame.left(splitAt), out1, &err), qPrintable(err));
+        QCOMPARE(out1.size(), 0);
+
+        QByteArray out2;
+        QVERIFY2(dec.decodeChunk(flacFrame.mid(splitAt), out2, &err), qPrintable(err));
+        QCOMPARE(out2.size(), 64 * 2 * 2);
+        const auto *s16 = reinterpret_cast<const int16_t *>(out2.constData());
+        QCOMPARE(s16[0], int16_t(4321));
+        QCOMPARE(s16[1], int16_t(-1234));
     }
 
     void rejectsOutOfBoundsConfigurationAndUnsupportedPcm()

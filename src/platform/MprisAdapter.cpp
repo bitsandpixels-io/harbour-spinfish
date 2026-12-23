@@ -2,6 +2,7 @@
 
 #include "ma/MaClient.h"
 #include "ma/PlayerListModel.h"
+#include "sendspin/SendspinPlayer.h"
 #include "transport/MaImageProvider.h"
 
 #include <QJsonObject>
@@ -11,18 +12,32 @@ namespace ma {
 
 MprisAdapter::MprisAdapter(PlayerListModel *players,
                            MaClient *client,
+                           SendspinPlayer *sendspin,
                            QObject *parent)
     : QObject(parent)
     , m_players(players)
     , m_client(client)
+    , m_sendspin(sendspin)
 {
     if (m_players) {
+        connect(m_players, &PlayerListModel::playerStateUpdated,
+                this, &MprisAdapter::onTargetStateUpdated);
         connect(m_players, &PlayerListModel::activePlayerChanged,
-                this, &MprisAdapter::stateChanged);
+                this, &MprisAdapter::onTargetStateUpdated);
         connect(m_players, &PlayerListModel::activeMediaChanged,
-                this, &MprisAdapter::onActiveMediaChanged);
+                this, &MprisAdapter::onTargetStateUpdated);
         connect(m_players, &PlayerListModel::activeProgressChanged,
-                this, &MprisAdapter::onActiveProgressChanged);
+                this, &MprisAdapter::positionChanged);
+    }
+    if (m_sendspin) {
+        connect(m_sendspin, &SendspinPlayer::enabledChanged,
+                this, &MprisAdapter::onTargetStateUpdated);
+        connect(m_sendspin, &SendspinPlayer::volumeChanged,
+                this, &MprisAdapter::onTargetStateUpdated);
+        connect(m_sendspin, &SendspinPlayer::playbackStateChanged,
+                this, &MprisAdapter::onTargetStateUpdated);
+        connect(m_sendspin, &SendspinPlayer::connectionStateChanged,
+                this, &MprisAdapter::onTargetStateUpdated);
     }
 }
 
@@ -34,12 +49,24 @@ void MprisAdapter::setImageProvider(MaImageProvider *provider)
     refreshArtUrl();
 }
 
+QString MprisAdapter::targetPlayerId() const
+{
+    if (!m_players) {
+        return QString();
+    }
+    if (m_sendspin && m_sendspin->enabled()) {
+        return m_players->localPlayerId();
+    }
+    return m_players->activePlayerId();
+}
+
 int MprisAdapter::playbackStatus() const
 {
-    if (!m_players || !m_players->hasActivePlayer()) {
+    const QString pid = targetPlayerId();
+    if (!m_players || pid.isEmpty() || !m_players->hasPlayer(pid)) {
         return Stopped;
     }
-    const QString st = m_players->activePlaybackState();
+    const QString st = m_players->playbackStateForPlayer(pid);
     if (st == QLatin1String("playing")) {
         return Playing;
     }
@@ -51,55 +78,65 @@ int MprisAdapter::playbackStatus() const
 
 bool MprisAdapter::canControl() const
 {
-    return m_players && m_players->hasActivePlayer();
+    const QString pid = targetPlayerId();
+    return m_players && !pid.isEmpty() && m_players->hasPlayer(pid);
 }
 
 bool MprisAdapter::canPlay() const
 {
-    return m_players && m_players->hasActiveMedia();
+    const QString pid = targetPlayerId();
+    return m_players && !pid.isEmpty() && m_players->hasMediaForPlayer(pid);
 }
 
 bool MprisAdapter::canPause() const
 {
-    return m_players && m_players->hasActiveMedia();
+    const QString pid = targetPlayerId();
+    return m_players && !pid.isEmpty() && m_players->hasMediaForPlayer(pid);
 }
 
 bool MprisAdapter::canGoNext() const
 {
-    return m_players && m_players->hasActiveMedia();
+    const QString pid = targetPlayerId();
+    return m_players && !pid.isEmpty() && m_players->hasMediaForPlayer(pid);
 }
 
 bool MprisAdapter::canGoPrevious() const
 {
-    return m_players && m_players->hasActiveMedia();
+    const QString pid = targetPlayerId();
+    return m_players && !pid.isEmpty() && m_players->hasMediaForPlayer(pid);
 }
 
 bool MprisAdapter::canSeek() const
 {
-    return m_players && m_players->activeDuration() > 0.0;
+    const QString pid = targetPlayerId();
+    return m_players && !pid.isEmpty() && m_players->durationForPlayer(pid) > 0.0;
 }
 
 bool MprisAdapter::hasShuffle() const
 {
-    return m_players && !m_players->activeQueueId().isEmpty();
+    const QString pid = targetPlayerId();
+    return m_players && !pid.isEmpty() && !m_players->resolveQueueIdForPlayer(pid).isEmpty();
 }
 
 bool MprisAdapter::hasLoopStatus() const
 {
-    return m_players && !m_players->activeQueueId().isEmpty();
+    const QString pid = targetPlayerId();
+    return m_players && !pid.isEmpty() && !m_players->resolveQueueIdForPlayer(pid).isEmpty();
 }
 
 bool MprisAdapter::shuffle() const
 {
-    return m_players ? m_players->activeShuffle() : false;
+    const QString pid = targetPlayerId();
+    return (m_players && !pid.isEmpty()) ? m_players->shuffleForPlayer(pid) : false;
 }
 
 int MprisAdapter::loopStatus() const
 {
-    if (!m_players) {
+    const QString pid = targetPlayerId();
+    if (!m_players || pid.isEmpty()) {
         return LoopNone;
     }
-    const QString mode = m_players->activeRepeatMode();
+    const QString mode = m_players->repeatModeForPlayer(pid);
     if (mode == QLatin1String("one")) {
         return LoopTrack;
     }
@@ -111,32 +148,47 @@ int MprisAdapter::loopStatus() const
 
 double MprisAdapter::volume() const
 {
-    return m_players ? (static_cast<double>(m_players->activeVolume()) / 100.0) : 0.0;
+    if (m_sendspin && m_sendspin->enabled()) {
+        return static_cast<double>(m_sendspin->volume()) / 100.0;
+    }
+    const QString pid = targetPlayerId();
+    return (m_players && !pid.isEmpty())
+               ? (static_cast<double>(m_players->volumeForPlayer(pid)) / 100.0)
+               : 0.0;
 }
 
 qlonglong MprisAdapter::positionUs() const
 {
-    return m_players ? static_cast<qlonglong>(m_players->activeElapsedTime() * 1000000.0) : 0;
+    const QString pid = targetPlayerId();
+    return (m_players && !pid.isEmpty())
+               ? static_cast<qlonglong>(m_players->elapsedTimeForPlayer(pid) * 1000000.0)
+               : 0;
 }
 
 qlonglong MprisAdapter::durationUs() const
 {
-    return m_players ? static_cast<qlonglong>(m_players->activeDuration() * 1000000.0) : 0;
+    const QString pid = targetPlayerId();
+    return (m_players && !pid.isEmpty())
+               ? static_cast<qlonglong>(m_players->durationForPlayer(pid) * 1000000.0)
+               : 0;
 }
 
 QString MprisAdapter::title() const
 {
-    return m_players ? m_players->activeTitle() : QString();
+    const QString pid = targetPlayerId();
+    return (m_players && !pid.isEmpty()) ? m_players->titleForPlayer(pid) : QString();
 }
 
 QString MprisAdapter::artist() const
 {
-    return m_players ? m_players->activeArtist() : QString();
+    const QString pid = targetPlayerId();
+    return (m_players && !pid.isEmpty()) ? m_players->artistForPlayer(pid) : QString();
 }
 
 QString MprisAdapter::album() const
 {
-    return m_players ? m_players->activeAlbum() : QString();
+    const QString pid = targetPlayerId();
+    return (m_players && !pid.isEmpty()) ? m_players->albumForPlayer(pid) : QString();
 }
 
 QString MprisAdapter::artUrl() const
@@ -146,10 +198,11 @@ QString MprisAdapter::artUrl() const
 
 QString MprisAdapter::trackId() const
 {
-    if (!m_players) {
+    const QString pid = targetPlayerId();
+    if (!m_players || pid.isEmpty()) {
         return QString();
     }
-    const QString uri = m_players->activeItemUri();
+    const QString uri = m_players->itemUriForPlayer(pid);
     if (uri.isEmpty()) {
         return QStringLiteral("/org/musicassistant/track/none");
     }
@@ -162,7 +215,11 @@ void MprisAdapter::handlePlay()
     if (!m_players || !m_client) {
         return;
     }
-    const QString qid = m_players->activeQueueId();
+    const QString pid = targetPlayerId();
+    if (pid.isEmpty()) {
+        return;
+    }
+    const QString qid = m_players->resolveQueueIdForPlayer(pid);
     if (!qid.isEmpty()) {
         QPointer<MprisAdapter> guard(this);
         m_client->sendCommand(QStringLiteral("player_queues/play"),
@@ -173,8 +230,8 @@ void MprisAdapter::handlePlay()
                 emit guard->commandError(err);
             }
         });
-    } else if (!m_players->activeIsPlaying()) {
-        m_players->playPause();
+    } else if (m_players->playbackStateForPlayer(pid) != QLatin1String("playing")) {
+        m_players->playPause(pid);
     }
 }
 
@@ -183,7 +240,11 @@ void MprisAdapter::handlePause()
     if (!m_players || !m_client) {
         return;
     }
-    const QString qid = m_players->activeQueueId();
+    const QString pid = targetPlayerId();
+    if (pid.isEmpty()) {
+        return;
+    }
+    const QString qid = m_players->resolveQueueIdForPlayer(pid);
     if (!qid.isEmpty()) {
         QPointer<MprisAdapter> guard(this);
         m_client->sendCommand(QStringLiteral("player_queues/pause"),
@@ -194,15 +255,16 @@ void MprisAdapter::handlePause()
                 emit guard->commandError(err);
             }
         });
-    } else if (m_players->activeIsPlaying()) {
-        m_players->playPause();
+    } else if (m_players->playbackStateForPlayer(pid) == QLatin1String("playing")) {
+        m_players->playPause(pid);
     }
 }
 
 void MprisAdapter::handlePlayPause()
 {
-    if (m_players) {
-        m_players->playPause();
+    const QString pid = targetPlayerId();
+    if (m_players && !pid.isEmpty()) {
+        m_players->playPause(pid);
     }
 }
 
@@ -213,33 +275,37 @@ void MprisAdapter::handleStop()
 
 void MprisAdapter::handleNext()
 {
-    if (m_players) {
-        m_players->nextTrack();
+    const QString pid = targetPlayerId();
+    if (m_players && !pid.isEmpty()) {
+        m_players->nextTrack(pid);
     }
 }
 
 void MprisAdapter::handlePrevious()
 {
-    if (m_players) {
-        m_players->previousTrack();
+    const QString pid = targetPlayerId();
+    if (m_players && !pid.isEmpty()) {
+        m_players->previousTrack(pid);
     }
 }
 
 void MprisAdapter::handleSeek(qlonglong offsetUs)
 {
-    if (!m_players) {
+    const QString pid = targetPlayerId();
+    if (!m_players || pid.isEmpty()) {
         return;
     }
-    const double targetSec = qMax(0.0, m_players->activeElapsedTime() + (static_cast<double>(offsetUs) / 1000000.0));
-    m_players->seek(targetSec);
+    const double targetSec = qMax(0.0, m_players->elapsedTimeForPlayer(pid) + (static_cast<double>(offsetUs) / 1000000.0));
+    m_players->seek(targetSec, pid);
 }
 
 void MprisAdapter::handleSetPosition(qlonglong positionUs)
 {
-    if (!m_players) {
+    const QString pid = targetPlayerId();
+    if (!m_players || pid.isEmpty()) {
         return;
     }
-    m_players->seek(qMax(0.0, static_cast<double>(positionUs) / 1000000.0));
+    m_players->seek(qMax(0.0, static_cast<double>(positionUs) / 1000000.0), pid);
 }
 
 void MprisAdapter::handleShuffle(bool shuffle)
@@ -247,7 +313,8 @@ void MprisAdapter::handleShuffle(bool shuffle)
     if (!m_players || !m_client) {
         return;
     }
-    const QString qid = m_players->activeQueueId();
+    const QString pid = targetPlayerId();
+    const QString qid = m_players->resolveQueueIdForPlayer(pid);
     if (qid.isEmpty()) {
         return;
     }
@@ -268,7 +335,8 @@ void MprisAdapter::handleLoopStatus(int loopStatus)
     if (!m_players || !m_client) {
         return;
     }
-    const QString qid = m_players->activeQueueId();
+    const QString pid = targetPlayerId();
+    const QString qid = m_players->resolveQueueIdForPlayer(pid);
     if (qid.isEmpty()) {
         return;
     }
@@ -292,27 +360,75 @@ void MprisAdapter::handleLoopStatus(int loopStatus)
 
 void MprisAdapter::handleVolume(double volume)
 {
-    if (!m_players || m_players->activePlayerId().isEmpty()) {
-        return;
+    const int pct = qBound(0, static_cast<int>(volume * 100.0 + 0.5), 100);
+    if (m_sendspin && m_sendspin->enabled()) {
+        m_sendspin->setLocalVolume(pct);
     }
-    m_players->setVolume(m_players->activePlayerId(), qBound(0, static_cast<int>(volume * 100.0 + 0.5), 100));
+    const QString pid = targetPlayerId();
+    if (m_players && !pid.isEmpty()) {
+        m_players->setVolume(pid, pct);
+    }
 }
 
-void MprisAdapter::onActiveMediaChanged()
+void MprisAdapter::onTargetStateUpdated()
 {
     refreshArtUrl();
-    emit stateChanged();
-    emit metaDataChanged();
-}
 
-void MprisAdapter::onActiveProgressChanged()
-{
+    Snapshot next;
+    next.playbackStatus = playbackStatus();
+    next.canControl = canControl();
+    next.canPlay = canPlay();
+    next.canPause = canPause();
+    next.canGoNext = canGoNext();
+    next.canGoPrevious = canGoPrevious();
+    next.canSeek = canSeek();
+    next.hasShuffle = hasShuffle();
+    next.hasLoopStatus = hasLoopStatus();
+    next.shuffle = shuffle();
+    next.loopStatus = loopStatus();
+    next.volume = volume();
+    next.durationUs = durationUs();
+    next.title = title();
+    next.artist = artist();
+    next.album = album();
+    next.artUrl = artUrl();
+    next.trackId = trackId();
+
+    const bool stChanged = (next.playbackStatus != m_lastSnapshot.playbackStatus
+                            || next.canControl != m_lastSnapshot.canControl
+                            || next.canPlay != m_lastSnapshot.canPlay
+                            || next.canPause != m_lastSnapshot.canPause
+                            || next.canGoNext != m_lastSnapshot.canGoNext
+                            || next.canGoPrevious != m_lastSnapshot.canGoPrevious
+                            || next.canSeek != m_lastSnapshot.canSeek
+                            || next.hasShuffle != m_lastSnapshot.hasShuffle
+                            || next.hasLoopStatus != m_lastSnapshot.hasLoopStatus
+                            || next.shuffle != m_lastSnapshot.shuffle
+                            || next.loopStatus != m_lastSnapshot.loopStatus
+                            || !qFuzzyCompare(1.0 + next.volume, 1.0 + m_lastSnapshot.volume));
+
+    const bool mdChanged = (next.durationUs != m_lastSnapshot.durationUs
+                            || next.title != m_lastSnapshot.title
+                            || next.artist != m_lastSnapshot.artist
+                            || next.album != m_lastSnapshot.album
+                            || next.artUrl != m_lastSnapshot.artUrl
+                            || next.trackId != m_lastSnapshot.trackId);
+
+    m_lastSnapshot = next;
+
+    if (stChanged) {
+        emit stateChanged();
+    }
+    if (mdChanged) {
+        emit metaDataChanged();
+    }
     emit positionChanged();
 }
 
 void MprisAdapter::refreshArtUrl()
 {
-    const QString key = m_players ? m_players->activeArtworkKey() : QString();
+    const QString pid = targetPlayerId();
+    const QString key = (m_players && !pid.isEmpty()) ? m_players->artworkKeyForPlayer(pid) : QString();
     if (key.isEmpty()) {
         if (!m_lastArtKey.isEmpty() || !m_cachedArtUrl.isEmpty()) {
             m_lastArtKey.clear();

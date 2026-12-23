@@ -18,10 +18,21 @@ namespace ma {
 namespace {
 constexpr int kMaxOpusFrameSamples = 5760; // 120 ms @ 48 kHz
 constexpr size_t kFlacReadFrames = 4096;
+constexpr int kMaxFlacPendingBytes = 512 * 1024;
 
 bool isValidBitDepth(int bits)
 {
     return bits == 16 || bits == 24 || bits == 32;
+}
+
+bool isFlacSyncAt(const QByteArray &buf, int offset)
+{
+    if (offset < 0 || offset + 2 > buf.size()) {
+        return false;
+    }
+    const auto b0 = static_cast<unsigned char>(buf.at(offset));
+    const auto b1 = static_cast<unsigned char>(buf.at(offset + 1));
+    return b0 == 0xFF && (b1 & 0xFC) == 0xF8;
 }
 } // namespace
 
@@ -39,6 +50,7 @@ void AudioDecoder::reset()
         m_opus = nullptr;
     }
     m_flacHeader.clear();
+    m_flacPending.clear();
     m_flacCombinedScratch.clear();
     m_chunkScratch.clear();
     m_s32Scratch.clear();
@@ -123,6 +135,10 @@ bool AudioDecoder::configure(const QString &codecName,
         if (!codecHeader.isEmpty()) {
             if (codecHeader.startsWith("fLaC")) {
                 m_flacHeader = codecHeader;
+                if (m_flacHeader.size() == 42) {
+                    // Single STREAMINFO metadata block: ensure isLast bit is set before audio frames.
+                    m_flacHeader[4] = static_cast<char>(static_cast<unsigned char>(m_flacHeader.at(4)) | 0x80U);
+                }
             } else if (codecHeader.size() == 34) {
                 m_flacHeader = QByteArrayLiteral("fLaC\x80\x00\x00\x22") + codecHeader;
             } else {
@@ -184,23 +200,60 @@ bool AudioDecoder::decodeChunk(const QByteArray &payload,
     return false;
 }
 
+void AudioDecoder::flush()
+{
+    m_flacPending.clear();
+}
+
 bool AudioDecoder::decodeFlacChunk(const QByteArray &payload,
                                    QByteArray &pcmOut,
                                    QString *errorOut)
 {
-    const char *srcPtr = payload.constData();
-    size_t srcSize = static_cast<size_t>(payload.size());
-    if (!payload.startsWith("fLaC")) {
+    QByteArray input;
+    const QByteArray *activePayload = &payload;
+    if (!m_flacPending.isEmpty()) {
+        if (m_flacPending.size() + payload.size() > kMaxFlacPendingBytes) {
+            m_flacPending.clear();
+            if (errorOut) {
+                *errorOut = QCoreApplication::translate("ma::AudioDecoder", "FLAC pending buffer overflow");
+            }
+            return false;
+        }
+        input = m_flacPending + payload;
+        activePayload = &input;
+    }
+
+    const char *srcPtr = activePayload->constData();
+    size_t srcSize = static_cast<size_t>(activePayload->size());
+    if (!activePayload->startsWith("fLaC")) {
         m_flacCombinedScratch.resize(0);
-        m_flacCombinedScratch.reserve(m_flacHeader.size() + payload.size());
+        m_flacCombinedScratch.reserve(m_flacHeader.size() + activePayload->size());
         m_flacCombinedScratch.append(m_flacHeader);
-        m_flacCombinedScratch.append(payload);
+        m_flacCombinedScratch.append(*activePayload);
         srcPtr = m_flacCombinedScratch.constData();
         srcSize = static_cast<size_t>(m_flacCombinedScratch.size());
     }
 
     drflac *flac = drflac_open_memory(srcPtr, srcSize, nullptr);
     if (!flac) {
+        if (activePayload->size() < kMaxFlacPendingBytes / 2) {
+            m_flacPending = *activePayload;
+            // Re-align to the next FLAC frame sync if residual garbage accumulated.
+            if (m_flacPending.size() > 65536 && !isFlacSyncAt(m_flacPending, 0)) {
+                int syncPos = -1;
+                for (int i = 1; i + 1 < m_flacPending.size(); ++i) {
+                    if (isFlacSyncAt(m_flacPending, i)) {
+                        syncPos = i;
+                        break;
+                    }
+                }
+                if (syncPos > 0) {
+                    m_flacPending = m_flacPending.mid(syncPos);
+                }
+            }
+            return true;
+        }
+        m_flacPending.clear();
         if (errorOut) {
             *errorOut = QCoreApplication::translate("ma::AudioDecoder", "dr_flac failed to parse FLAC chunk");
         }
@@ -210,6 +263,7 @@ bool AudioDecoder::decodeFlacChunk(const QByteArray &payload,
     const int ch = static_cast<int>(flac->channels);
     if (ch < kMinChannels || ch > kMaxChannels || ch != m_channels) {
         drflac_close(flac);
+        m_flacPending.clear();
         if (errorOut) {
             *errorOut = QCoreApplication::translate("ma::AudioDecoder", "FLAC stream channel mismatch (%1 vs %2)")
                             .arg(ch)
@@ -231,6 +285,7 @@ bool AudioDecoder::decodeFlacChunk(const QByteArray &payload,
         const size_t totalSamples = static_cast<size_t>(readFrames) * static_cast<size_t>(ch);
         if (!convertS32ToOutput(m_s32Scratch.data(), totalSamples, 32, m_outputBitDepth, m_chunkScratch)) {
             drflac_close(flac);
+            m_flacPending.clear();
             pcmOut.clear();
             if (errorOut) {
                 *errorOut = QCoreApplication::translate("ma::AudioDecoder", "FLAC output buffer overflow");
@@ -239,6 +294,7 @@ bool AudioDecoder::decodeFlacChunk(const QByteArray &payload,
         }
         if (pcmOut.size() + m_chunkScratch.size() > kMaxDecodedChunkBytes) {
             drflac_close(flac);
+            m_flacPending.clear();
             pcmOut.clear();
             if (errorOut) {
                 *errorOut = QCoreApplication::translate("ma::AudioDecoder", "Decoded FLAC chunk exceeds safety limit");
@@ -249,6 +305,11 @@ bool AudioDecoder::decodeFlacChunk(const QByteArray &payload,
     }
 
     drflac_close(flac);
+    if (pcmOut.isEmpty() && activePayload->size() < kMaxFlacPendingBytes / 2) {
+        m_flacPending = *activePayload;
+    } else {
+        m_flacPending.clear();
+    }
     return true;
 }
 

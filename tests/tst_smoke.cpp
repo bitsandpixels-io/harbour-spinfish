@@ -2,6 +2,7 @@
 
 #include "AppVersion.h"
 #include "app/AppController.h"
+#include "app/SecretStore.h"
 #include "transport/TlsUtils.h"
 
 #include <QQmlComponent>
@@ -59,6 +60,23 @@ private slots:
                               .arg(APP_VERSION_MAJOR)
                               .arg(APP_VERSION_MINOR)
                               .arg(APP_VERSION_PATCH));
+    }
+
+    void secretCollectionNameMatchesSqlCipherRules()
+    {
+        const QString name = QString::fromLatin1(ma::SecretStore::kCollectionName);
+        QVERIFY(!name.isEmpty());
+        QVERIFY(name.size() <= 31);
+        QVERIFY(name != QLatin1String("metadata"));
+        QVERIFY(name != QLatin1String("metadata.db"));
+        QVERIFY(name.compare(QLatin1String("standalone"), Qt::CaseInsensitive) != 0);
+        for (const QChar ch : name) {
+            const char c = ch.toLatin1();
+            const bool isAsciiAlnum = (c >= '0' && c <= '9')
+                                      || (c >= 'A' && c <= 'Z')
+                                      || (c >= 'a' && c <= 'z');
+            QVERIFY2(isAsciiAlnum, qPrintable(QStringLiteral("Invalid character in collection name: %1").arg(ch)));
+        }
     }
 };
 

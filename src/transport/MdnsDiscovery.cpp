@@ -59,6 +59,31 @@ QByteArray encodeDnsName(const QString &name)
     return out;
 }
 
+bool isPrivateOrLocalAddress(const QHostAddress &addr)
+{
+    if (addr.isNull()) {
+        return false;
+    }
+    bool ok = false;
+    const quint32 ipv4 = addr.toIPv4Address(&ok);
+    const QHostAddress normalized = ok ? QHostAddress(ipv4) : addr;
+    if (normalized.isLoopback()) {
+        return true;
+    }
+    if (normalized.protocol() == QAbstractSocket::IPv4Protocol) {
+        const quint32 ip = normalized.toIPv4Address();
+        if ((ip & 0xFF000000U) == 0x0A000000U) return true; // 10.0.0.0/8
+        if ((ip & 0xFFF00000U) == 0xAC100000U) return true; // 172.16.0.0/12
+        if ((ip & 0xFFFF0000U) == 0xC0A80000U) return true; // 192.168.0.0/16
+        if ((ip & 0xFFFF0000U) == 0xA9FE0000U) return true; // 169.254.0.0/16
+    } else if (normalized.protocol() == QAbstractSocket::IPv6Protocol) {
+        const Q_IPV6ADDR b = normalized.toIPv6Address();
+        if ((b[0] & 0xFE) == 0xFC) return true; // fc00::/7
+        if (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) return true; // fe80::/10
+    }
+    return false;
+}
+
 bool isPrivateOrLocalHost(const QString &host)
 {
     const QString lower = host.trimmed().toLower();
@@ -68,25 +93,7 @@ bool isPrivateOrLocalHost(const QString &host)
     if (lower == QLatin1String("localhost") || lower.endsWith(QLatin1String(".local"))) {
         return true;
     }
-    const QHostAddress addr(lower);
-    if (addr.isNull()) {
-        return false;
-    }
-    if (addr.isLoopback()) {
-        return true;
-    }
-    if (addr.protocol() == QAbstractSocket::IPv4Protocol) {
-        const quint32 ip = addr.toIPv4Address();
-        if ((ip & 0xFF000000U) == 0x0A000000U) return true; // 10.0.0.0/8
-        if ((ip & 0xFFF00000U) == 0xAC100000U) return true; // 172.16.0.0/12
-        if ((ip & 0xFFFF0000U) == 0xC0A80000U) return true; // 192.168.0.0/16
-        if ((ip & 0xFFFF0000U) == 0xA9FE0000U) return true; // 169.254.0.0/16
-    } else if (addr.protocol() == QAbstractSocket::IPv6Protocol) {
-        const Q_IPV6ADDR b = addr.toIPv6Address();
-        if ((b[0] & 0xFE) == 0xFC) return true; // fc00::/7
-        if (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) return true; // fe80::/10
-    }
-    return false;
+    return isPrivateOrLocalAddress(QHostAddress(lower));
 }
 } // namespace
 
@@ -129,6 +136,7 @@ void MdnsDiscovery::startDiscovery()
     connect(m_socket.get(), &QUdpSocket::readyRead, this, &MdnsDiscovery::onReadyRead);
 
     m_unicastFallback = false;
+    m_queryTick = 0;
     bool bound = m_socket->bind(QHostAddress::AnyIPv4,
                                 kMdnsPort,
                                 QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint);
@@ -142,7 +150,17 @@ void MdnsDiscovery::startDiscovery()
                 || !flags.testFlag(QNetworkInterface::CanMulticast)) {
                 continue;
             }
-            m_socket->joinMulticastGroup(kMdnsMulticastAddr, iface);
+            bool hasIpv4 = false;
+            const QList<QNetworkAddressEntry> entries = iface.addressEntries();
+            for (const QNetworkAddressEntry &entry : entries) {
+                if (entry.ip().protocol() == QAbstractSocket::IPv4Protocol) {
+                    hasIpv4 = true;
+                    break;
+                }
+            }
+            if (hasIpv4) {
+                m_socket->joinMulticastGroup(kMdnsMulticastAddr, iface);
+            }
         }
     } else {
         m_unicastFallback = true;
@@ -181,7 +199,11 @@ void MdnsDiscovery::onQueryTimer()
     if (!m_socket || !m_scanning) {
         return;
     }
-    sendQueries(m_unicastFallback);
+    ++m_queryTick;
+    // Alternate QU queries when no servers have responded yet so responders can
+    // reply via unicast even when multicast delivery to the client is blocked.
+    const bool useUnicast = m_unicastFallback || (m_servers.isEmpty() && (m_queryTick % 2) == 1);
+    sendQueries(useUnicast);
 }
 
 void MdnsDiscovery::onStopTimer()
@@ -270,7 +292,10 @@ bool MdnsDiscovery::isSenderOnLocalSubnet(const QHostAddress &sender)
     if (sender.isNull()) {
         return false;
     }
-    if (sender.isLoopback()) {
+    bool ok = false;
+    const quint32 ipv4 = sender.toIPv4Address(&ok);
+    const QHostAddress normalized = ok ? QHostAddress(ipv4) : sender;
+    if (isPrivateOrLocalAddress(normalized)) {
         return true;
     }
     const QList<QNetworkInterface> ifaces = QNetworkInterface::allInterfaces();
@@ -282,16 +307,26 @@ bool MdnsDiscovery::isSenderOnLocalSubnet(const QHostAddress &sender)
         }
         const QList<QNetworkAddressEntry> entries = iface.addressEntries();
         for (const QNetworkAddressEntry &entry : entries) {
-            if (entry.ip().protocol() != sender.protocol()) {
+            if (entry.ip().protocol() != normalized.protocol()) {
                 continue;
             }
             const int prefix = entry.prefixLength();
-            if (prefix > 0 && sender.isInSubnet(entry.ip(), prefix)) {
+            if (prefix > 0 && normalized.isInSubnet(entry.ip(), prefix)) {
                 return true;
             }
         }
     }
     return false;
+}
+
+bool MdnsDiscovery::isRelevantInstanceName(const QString &rrLower) const
+{
+    if (m_servicesByInstance.contains(rrLower)) {
+        return true;
+    }
+    static const QString massSuffix = QStringLiteral(".") + QLatin1String(kMassService);
+    static const QString sendspinSuffix = QStringLiteral(".") + QLatin1String(kSendspinService);
+    return rrLower.endsWith(massSuffix) || rrLower.endsWith(sendspinSuffix);
 }
 
 bool MdnsDiscovery::isValidLanBaseUrl(const QString &rawUrl, const ServiceRecord &rec)
@@ -444,7 +479,7 @@ void MdnsDiscovery::parsePacket(const QByteArray &packet)
             const quint16 port = readU16(packet, offset + 4);
             int srvOff = offset + 6;
             QString target;
-            if (readDnsName(packet, srvOff, target)) {
+            if (isRelevantInstanceName(rrLower) && readDnsName(packet, srvOff, target)) {
                 const QString key = rrLower;
                 if (!m_servicesByInstance.contains(key)
                     && m_servicesByInstance.size() >= kMaxCachedRecords) {
@@ -473,8 +508,9 @@ void MdnsDiscovery::parsePacket(const QByteArray &packet)
                 changed = true;
             }
         } else if (rtype == kDnsTypeTxt) {
-            if (!m_servicesByInstance.contains(rrLower)
-                && m_servicesByInstance.size() >= kMaxCachedRecords) {
+            if (!isRelevantInstanceName(rrLower)
+                || (!m_servicesByInstance.contains(rrLower)
+                    && m_servicesByInstance.size() >= kMaxCachedRecords)) {
                 offset = rdataEnd;
                 continue;
             }
@@ -513,14 +549,30 @@ void MdnsDiscovery::parsePacket(const QByteArray &packet)
         } else if (rtype == kDnsTypeA && rdLength == 4) {
             const quint32 ipv4 = readU32(packet, offset);
             const QString ipStr = QHostAddress(ipv4).toString();
-            if (m_hostToIpv4.contains(rrLower) || m_hostToIpv4.size() < kMaxCachedRecords) {
-                m_hostToIpv4.insert(rrLower, ipStr);
-            }
+            bool referencedByService = false;
             for (auto it = m_servicesByInstance.begin(); it != m_servicesByInstance.end(); ++it) {
                 if (it->targetHost.toLower() == rrLower) {
                     it->ipv4 = ipStr;
+                    referencedByService = true;
                     changed = true;
                 }
+            }
+            if (!m_hostToIpv4.contains(rrLower) && m_hostToIpv4.size() >= kMaxCachedRecords) {
+                QSet<QString> referencedHosts;
+                for (auto it = m_servicesByInstance.cbegin(); it != m_servicesByInstance.cend(); ++it) {
+                    if (!it->targetHost.isEmpty()) {
+                        referencedHosts.insert(it->targetHost.toLower());
+                    }
+                }
+                for (auto hostIt = m_hostToIpv4.begin(); hostIt != m_hostToIpv4.end(); ++hostIt) {
+                    if (!referencedHosts.contains(hostIt.key())) {
+                        m_hostToIpv4.erase(hostIt);
+                        break;
+                    }
+                }
+            }
+            if (m_hostToIpv4.contains(rrLower) || referencedByService || m_hostToIpv4.size() < kMaxCachedRecords) {
+                m_hostToIpv4.insert(rrLower, ipStr);
             }
         }
 

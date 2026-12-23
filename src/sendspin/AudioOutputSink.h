@@ -4,6 +4,7 @@
 #include <QAudioFormat>
 #include <QIODevice>
 #include <QObject>
+#include <QTimer>
 
 #include <atomic>
 #include <memory>
@@ -61,10 +62,12 @@ public:
 
 public slots:
     void probeCapabilities();
+    int negotiateOutputBitsForStream(int sampleRate, int channels, int requestedBits);
     void startStream(int sampleRate, int channels, int outputBits, int bufferMs);
     void stopStream();
     void setVolume(double linearVolume);
     void setMuted(bool muted);
+    void setSoftwareVolumeBypass(bool bypass);
 
 signals:
     void streamStarted(int sampleRate, int channels, int outputBits);
@@ -74,6 +77,7 @@ signals:
 
 private slots:
     void onAudioStateChanged(QAudio::State state);
+    void onSuspendDebounceTimeout();
 
 private:
     void applyEffectiveVolume();
@@ -82,9 +86,12 @@ private:
     const ClockSyncFilter *m_clock = nullptr;
     std::unique_ptr<QAudioOutput> m_audioOutput;
     std::unique_ptr<JitterIODevice> m_ioDevice;
+    QTimer m_suspendDebounceTimer;
     double m_linearVolume = 1.0;
     bool m_muted = false;
+    bool m_softwareVolumeBypass = false;
     bool m_expectingStop = false;
+    bool m_hasBeenActive = false;
     std::atomic<bool> m_supports32Bit{false};
 };
 

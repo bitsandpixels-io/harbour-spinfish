@@ -570,9 +570,11 @@ private slots:
 
                 QByteArray respBody;
                 QByteArray statusLine = "HTTP/1.1 200 OK\r\n";
+                const QString expectedUser = QStringLiteral("alice");
+                const QString expectedPass = QStringLiteral("p@ss.w0rd#1");
                 if (reqObj.value(QStringLiteral("provider_id")).toString() == QLatin1String("builtin")
-                    && creds.value(QStringLiteral("username")).toString() == QLatin1String("alice")
-                    && creds.value(QStringLiteral("password")).toString() == QLatin1String("s3cr3t")) {
+                    && creds.value(QStringLiteral("username")).toString() == expectedUser
+                    && creds.value(QStringLiteral("password")).toString() == expectedPass) {
                     respBody = QByteArrayLiteral("{\"token\":\"jwt-token-xyz\"}");
                 } else {
                     statusLine = "HTTP/1.1 400 Bad Request\r\n";
@@ -596,7 +598,7 @@ private slots:
         QString gotToken;
         QString gotError;
         const QUrl baseUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()));
-        client.login(baseUrl, QStringLiteral("alice"), QStringLiteral("s3cr3t"),
+        client.login(baseUrl, QStringLiteral("alice"), QStringLiteral("p@ss.w0rd#1"),
                      [&](const QString &token, const QString &error) {
             gotToken = token;
             gotError = error;
@@ -617,7 +619,7 @@ private slots:
                  QStringLiteral("harbour-music-assistant"));
         const QJsonObject sentCreds = sentJson.value(QStringLiteral("credentials")).toObject();
         QCOMPARE(sentCreds.value(QStringLiteral("username")).toString(), QStringLiteral("alice"));
-        QCOMPARE(sentCreds.value(QStringLiteral("password")).toString(), QStringLiteral("s3cr3t"));
+        QCOMPARE(sentCreds.value(QStringLiteral("password")).toString(), QStringLiteral("p@ss.w0rd#1"));
     }
 
     void securityOriginSchemeSsrfAndMdnsPhishingChecks()
@@ -698,6 +700,126 @@ private slots:
 
         client.disconnectFromServer();
         QVERIFY(client.accessToken().isEmpty());
+    }
+
+    void mdnsIgnoresUnrelatedServicesAndValidatesSenderAddresses()
+    {
+        ma::MdnsDiscovery discovery;
+
+        // Flood with more than kMaxCachedRecords unrelated SRV/TXT/A records.
+        for (int i = 0; i < ma::MdnsDiscovery::kMaxCachedRecords + 20; ++i) {
+            QByteArray noise;
+            appendU16(noise, 0);
+            appendU16(noise, 0x8400);
+            appendU16(noise, 0);
+            appendU16(noise, 3);
+            appendU16(noise, 0);
+            appendU16(noise, 0);
+
+            const QString inst = QStringLiteral("device-%1._airplay._tcp.local").arg(i);
+            const QString host = QStringLiteral("device-%1.local").arg(i);
+
+            appendDnsName(noise, inst);
+            appendU16(noise, 33); // SRV
+            appendU16(noise, 1);
+            appendU32(noise, 120);
+            QByteArray srv;
+            appendU16(srv, 0);
+            appendU16(srv, 0);
+            appendU16(srv, 7000);
+            appendDnsName(srv, host);
+            appendU16(noise, static_cast<quint16>(srv.size()));
+            noise.append(srv);
+
+            appendDnsName(noise, inst);
+            appendU16(noise, 16); // TXT
+            appendU16(noise, 1);
+            appendU32(noise, 120);
+            const QByteArray txtEntry("model=AppleTV");
+            appendU16(noise, static_cast<quint16>(txtEntry.size() + 1));
+            noise.append(static_cast<char>(txtEntry.size()));
+            noise.append(txtEntry);
+
+            appendDnsName(noise, host);
+            appendU16(noise, 1); // A
+            appendU16(noise, 1);
+            appendU32(noise, 120);
+            appendU16(noise, 4);
+            noise.append(static_cast<char>(192));
+            noise.append(static_cast<char>(168));
+            noise.append(static_cast<char>(1));
+            noise.append(static_cast<char>((i % 200) + 10));
+
+            discovery.processDatagram(noise);
+        }
+        QCOMPARE(discovery.servers().size(), 0);
+
+        // Music Assistant server arriving after unrelated mDNS flood is still discovered.
+        QByteArray maPkt;
+        appendU16(maPkt, 0);
+        appendU16(maPkt, 0x8400);
+        appendU16(maPkt, 0);
+        appendU16(maPkt, 4);
+        appendU16(maPkt, 0);
+        appendU16(maPkt, 0);
+
+        const QString maInst = QStringLiteral("ma-inst._mass._tcp.local");
+        const QString maHost = QStringLiteral("musicassistant.local");
+
+        appendDnsName(maPkt, QStringLiteral("_mass._tcp.local"));
+        appendU16(maPkt, 12);
+        appendU16(maPkt, 1);
+        appendU32(maPkt, 120);
+        QByteArray ptr;
+        appendDnsName(ptr, maInst);
+        appendU16(maPkt, static_cast<quint16>(ptr.size()));
+        maPkt.append(ptr);
+
+        appendDnsName(maPkt, maInst);
+        appendU16(maPkt, 33);
+        appendU16(maPkt, 1);
+        appendU32(maPkt, 120);
+        QByteArray srv;
+        appendU16(srv, 0);
+        appendU16(srv, 0);
+        appendU16(srv, 8095);
+        appendDnsName(srv, maHost);
+        appendU16(maPkt, static_cast<quint16>(srv.size()));
+        maPkt.append(srv);
+
+        appendDnsName(maPkt, maInst);
+        appendU16(maPkt, 16);
+        appendU16(maPkt, 1);
+        appendU32(maPkt, 120);
+        const QByteArray txtEntry("name=Home MA");
+        appendU16(maPkt, static_cast<quint16>(txtEntry.size() + 1));
+        maPkt.append(static_cast<char>(txtEntry.size()));
+        maPkt.append(txtEntry);
+
+        appendDnsName(maPkt, maHost);
+        appendU16(maPkt, 1);
+        appendU16(maPkt, 1);
+        appendU32(maPkt, 120);
+        appendU16(maPkt, 4);
+        maPkt.append(static_cast<char>(192));
+        maPkt.append(static_cast<char>(168));
+        maPkt.append(static_cast<char>(0));
+        maPkt.append(static_cast<char>(82));
+
+        discovery.processDatagram(maPkt);
+        QCOMPARE(discovery.servers().size(), 1);
+        QCOMPARE(discovery.servers().first().toMap().value(QStringLiteral("url")).toString(),
+                 QStringLiteral("http://192.168.0.82:8095"));
+
+        // Sender validation accepts loopback, private LAN, and IPv4-mapped private IPv6,
+        // while rejecting null and public internet addresses.
+        QVERIFY(ma::MdnsDiscovery::isSenderOnLocalSubnet(QHostAddress::LocalHost));
+        QVERIFY(ma::MdnsDiscovery::isSenderOnLocalSubnet(QHostAddress(QStringLiteral("192.168.0.82"))));
+        QVERIFY(ma::MdnsDiscovery::isSenderOnLocalSubnet(QHostAddress(QStringLiteral("10.0.2.2"))));
+        QVERIFY(ma::MdnsDiscovery::isSenderOnLocalSubnet(QHostAddress(QStringLiteral("::ffff:192.168.0.82"))));
+        QVERIFY(ma::MdnsDiscovery::isSenderOnLocalSubnet(QHostAddress(QStringLiteral("fe80::1"))));
+        QVERIFY(!ma::MdnsDiscovery::isSenderOnLocalSubnet(QHostAddress()));
+        QVERIFY(!ma::MdnsDiscovery::isSenderOnLocalSubnet(QHostAddress(QStringLiteral("8.8.8.8"))));
     }
 };
 
