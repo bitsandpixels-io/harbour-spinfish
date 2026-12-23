@@ -1,19 +1,22 @@
 <p align="center">
-<img src="icons/172x172/harbour-spinfish.png" alt="Spinfish Logo" />
-<h1>Spinfish</h1>
-<h2>Native Sailfish OS client for **Music Assistant**, with local on-device playback</h2>
+  <img src="icons/128x128/harbour-spinfish.png" alt="Spinfish Logo" />
 </p>
+<h1 align="center">Spinfish</h1>
+<p align="center">Native Sailfish OS client for Music Assistant, with local on-device playback</p>
 
 ---
 
 Spinfish[^1] is a native Sailfish OS application which implements the [Sendspin](https://www.sendspin-audio.com/) protocol. Spinfish is developed for[^2] and tested using the [Music Assistant](https://www.music-assistant.io/) server.
 
-The name is a really bad pun on the Sendspin standard and the [Spinner Shark](https://en.wikipedia.org/wiki/Spinner_shark). Send in the Spinning Fish!
+The name is a really bad pun on the Sendspin standard name, and the [Spinner Shark](https://en.wikipedia.org/wiki/Spinner_shark). Send in the Spinning Fish!
 
 [^1]: Apparently, all Sailfish OS applications must have "fish" in their names. Or refer to fish, sailing, or be maritime in general.
 [^2]: In a completely unsurpising turn of events, it is developed _by_ an AI agent.
 
 ## Features
+
+<p align="center"><img src="docs/assets/home-screen.png" alt="Home screen" width=150 /> <img src="docs/assets/currently-playing.png" alt="Currently playing" width=150 /> <img src="docs/assets/playlists-miniplayer.png" alt="Playlists and a mini-player" width=150 /> <img src="docs/assets/speakers-devices.png" alt="List of devices" width=150 /></p>
+
 
 - **Server Discovery & Secure Auth**: Spinfish scans your LAN network for instances of Music Assistant, but also works outside of the local network. Log in using username/password, Music Assistant Remote ID, Long-Lived Access Token, it's up to you.
 - **Full Library Browsing & Search**: Browse your Music Assistant library, recently played, recommendations, artists, albums, tracks, playlists, radios, podcasts, audiobooks - multiple music providers integrated into single, searchable library.
