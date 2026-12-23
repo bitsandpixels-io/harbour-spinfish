@@ -277,7 +277,7 @@ void MaClient::sendLoginCommand()
     QJsonObject args;
     args.insert(QStringLiteral("username"), m_pendingLoginUser);
     args.insert(QStringLiteral("password"), m_pendingLoginPassword);
-    args.insert(QStringLiteral("device_name"), QStringLiteral("harbour-music-assistant"));
+    args.insert(QStringLiteral("device_name"), QStringLiteral("harbour-spinfish"));
     m_pendingLoginUser.clear();
     m_pendingLoginPassword.fill(QChar(0));
     m_pendingLoginPassword.clear();

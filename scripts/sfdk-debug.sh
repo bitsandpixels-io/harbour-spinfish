@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_NAME="harbour-music-assistant"
+APP_NAME="harbour-spinfish"
 APP_BIN="/usr/bin/${APP_NAME}"
 APP_DESKTOP="/usr/share/applications/${APP_NAME}.desktop"
 COREDUMP_REMOTE_DIR="/var/cache/core-dumps"
@@ -455,7 +455,7 @@ app_bin="$3"
 app_desktop="$4"
 
 pkill -f "^${app_bin}" >/dev/null 2>&1 || true
-systemctl --user stop harbour-music-assistant-debug.service >/dev/null 2>&1 || true
+systemctl --user stop harbour-spinfish-debug.service >/dev/null 2>&1 || true
 sleep 0.3
 
 export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/dbus/user_bus_socket"
@@ -468,14 +468,14 @@ if [ "${verbose}" = "1" ]; then
 fi
 
 if [ "${direct}" = "1" ]; then
-    systemd-run --user --no-block --collect --unit=harbour-music-assistant-debug \
+    systemd-run --user --no-block --collect --unit=harbour-spinfish-debug \
         --setenv=DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS}" \
         --setenv=XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR}" \
         --setenv=WAYLAND_DISPLAY="${WAYLAND_DISPLAY}" \
         ${systemd_env} \
         "${app_bin}" >/dev/null
 else
-    systemd-run --user --no-block --collect --unit=harbour-music-assistant-debug \
+    systemd-run --user --no-block --collect --unit=harbour-spinfish-debug \
         --setenv=DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS}" \
         --setenv=XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR}" \
         --setenv=WAYLAND_DISPLAY="${WAYLAND_DISPLAY}" \
@@ -487,7 +487,7 @@ sleep 1.5
 if pgrep -f "^${app_bin}" >/dev/null 2>&1; then
     echo "Running PID(s): $(pgrep -f "^${app_bin}" | tr '\n' ' ')"
 else
-    echo "Warning: harbour-music-assistant is not running after launch; check journal/crashdumps." >&2
+    echo "Warning: harbour-spinfish is not running after launch; check journal/crashdumps." >&2
 fi
 REMOTE_RUN
 
@@ -658,8 +658,8 @@ fi
 
 if [ -f "${tmpdir}/journalctl" ]; then
     echo ""
-    echo "--- Journal entries for harbour-music-assistant / rich-core ---"
-    grep -E "harbour-music-assistant|rich-core|sailjail" "${tmpdir}/journalctl" | tail -n 40 || true
+    echo "--- Journal entries for harbour-spinfish / rich-core ---"
+    grep -E "harbour-spinfish|rich-core|sailjail" "${tmpdir}/journalctl" | tail -n 40 || true
 fi
 REMOTE_INSPECT
             ;;
@@ -726,14 +726,14 @@ cmd_status() {
         echo "Emulator diagnostics:"
         ssh_exec root sh -s <<'REMOTE_STATUS'
 echo "  Installed app RPMs:"
-rpm -q harbour-music-assistant harbour-music-assistant-debuginfo harbour-music-assistant-debugsource 2>&1 | sed 's/^/    /' || true
+rpm -q harbour-spinfish harbour-spinfish-debuginfo harbour-spinfish-debugsource 2>&1 | sed 's/^/    /' || true
 echo "  Crash tools:"
 rpm -q sp-rich-core sp-rich-core-postproc gdb gdb-qml-stacktrace gdb-gdbserver 2>&1 | sed 's/^/    /' || true
 echo "  core_pattern:    $(cat /proc/sys/kernel/core_pattern)"
 echo "  suid_dumpable:   $(cat /proc/sys/fs/suid_dumpable)"
 echo "  journal usage:   $(journalctl --disk-usage 2>&1)"
 echo "  core-dumps dir:  $(ls -1 /var/cache/core-dumps 2>/dev/null | wc -l) file(s)"
-echo "  running app PID: $(pgrep -f '^/usr/bin/harbour-music-assistant' | tr '\n' ' ' || echo none)"
+echo "  running app PID: $(pgrep -f '^/usr/bin/harbour-spinfish' | tr '\n' ' ' || echo none)"
 REMOTE_STATUS
     fi
 }

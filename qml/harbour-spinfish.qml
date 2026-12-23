@@ -2,7 +2,7 @@ import QtQuick 2.6
 import Sailfish.Silica 1.0
 import Amber.Mpris 1.0
 import Sailfish.Bluetooth 1.0
-import harbour.musicassistant 1.0
+import harbour.spinfish 1.0
 import "pages"
 import "components"
 
@@ -113,9 +113,9 @@ ApplicationWindow {
 
     MprisPlayer {
         id: mprisPlayer
-        serviceName: "harbour-music-assistant"
-        identity: qsTr("Music Assistant")
-        desktopEntry: "harbour-music-assistant"
+        serviceName: "harbour-spinfish"
+        identity: qsTr("Spinfish")
+        desktopEntry: "harbour-spinfish"
         // Amber.Mpris locks canControl, hasShuffle, and hasLoopStatus after the first
         // controller connects, so they must remain constant for MprisPlayer's lifetime.
         canControl: true

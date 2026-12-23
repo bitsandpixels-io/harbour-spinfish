@@ -16,7 +16,7 @@ from typing import Dict, List, Optional, Tuple
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-APP_NAME = "harbour-music-assistant"
+APP_NAME = "harbour-spinfish"
 APP_BIN = f"/usr/bin/{APP_NAME}"
 APP_DESKTOP = f"/usr/share/applications/{APP_NAME}.desktop"
 REMOTE_SOCK = "/run/sfdk-ui-input.sock"
@@ -885,11 +885,11 @@ def build_parser() -> argparse.ArgumentParser:
     shotp = sub.add_parser("screenshot", help="Capture PNG screenshot from emulator")
     shotp.add_argument("output", nargs="?", default=None)
 
-    lnp = sub.add_parser("launch", help="Wake emulator and launch harbour-music-assistant")
+    lnp = sub.add_parser("launch", help="Wake emulator and launch harbour-spinfish")
     lnp.add_argument("--direct", action="store_true", help="Run outside Sailjail")
     lnp.add_argument("--no-keep-awake", action="store_true")
 
-    sub.add_parser("stop", help="Stop harbour-music-assistant on emulator")
+    sub.add_parser("stop", help="Stop harbour-spinfish on emulator")
     return p
 
 

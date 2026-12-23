@@ -1,6 +1,6 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
-import harbour.musicassistant 1.0
+import harbour.spinfish 1.0
 import "../components"
 
 Page {

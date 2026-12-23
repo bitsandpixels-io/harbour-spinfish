@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Automated E2E UI test suite for harbour-music-assistant on the SFDK emulator.
+"""Automated E2E UI test suite for harbour-spinfish on the SFDK emulator.
 
 Covers:
   1. Selecting active player "Sailfish OS" and navigating to a playlist
@@ -33,7 +33,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 from sfdk_ui import APP_BIN, EmulatorUI  # noqa: E402
 
 
-CONF_PATH = "/home/defaultuser/.config/harbour-music-assistant/harbour-music-assistant.conf"
+CONF_PATH = "/home/defaultuser/.config/harbour-spinfish/harbour-spinfish.conf"
 COREDUMP_DIR = "/var/cache/core-dumps"
 
 # Coordinates in native 1032x2272 screen space (scaled proportionally if geometry differs).
@@ -249,7 +249,7 @@ class TestPlaybackFlow(unittest.TestCase):
         try:
             cls.app_pid = cls.ui.launch(keep_awake_on=True, wait_s=3.5)
             if not cls.app_pid:
-                raise AssertionError("harbour-music-assistant failed to start on emulator")
+                raise AssertionError("harbour-spinfish failed to start on emulator")
 
             cls._ensure_connected_and_ready()
         except Exception:
@@ -354,7 +354,7 @@ class TestPlaybackFlow(unittest.TestCase):
             "env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/100000/dbus/user_bus_socket')\n"
             "names = subprocess.check_output(['dbus-send', '--session', '--dest=org.freedesktop.DBus', "
             "'--type=method_call', '--print-reply', '/org/freedesktop/DBus', 'org.freedesktop.DBus.ListNames'], env=env, text=True)\n"
-            "svcs = [l.split('\"')[1] for l in names.splitlines() if 'mpris' in l.lower() and 'music-assistant' in l.lower()]\n"
+            "svcs = [l.split('\"')[1] for l in names.splitlines() if 'mpris' in l.lower() and 'spinfish' in l.lower()]\n"
             "if svcs:\n"
             "    print(subprocess.check_output(['dbus-send', '--session', '--dest=' + svcs[0], '--type=method_call', "
             "'--print-reply', '/org/mpris/MediaPlayer2', 'org.freedesktop.DBus.Properties.GetAll', "
@@ -463,7 +463,7 @@ class TestPlaybackFlow(unittest.TestCase):
         logs = self.ui.ssh_run(
             self.ui.ssh_user,
             f"journalctl --since '{self.test_start_ts}' --no-pager "
-            "SYSLOG_IDENTIFIER=harbour-music-assistant "
+            "SYSLOG_IDENTIFIER=harbour-spinfish "
             "+ SYSLOG_IDENTIFIER=sailjail "
             "+ SYSLOG_IDENTIFIER=rich-core-dumper",
         )

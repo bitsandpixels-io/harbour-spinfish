@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION_FILE="${ROOT_DIR}/VERSION"
-SPEC_FILE="${ROOT_DIR}/rpm/harbour-music-assistant.spec"
+SPEC_FILE="${ROOT_DIR}/rpm/harbour-spinfish.spec"
 CMAKE_FILE="${ROOT_DIR}/CMakeLists.txt"
 
 MODE="sync"
@@ -16,7 +16,7 @@ usage() {
 Usage: scripts/sync-version.sh [options]
 
 Reads the single source of truth in VERSION and propagates it across the
-project (currently rpm/harbour-music-assistant.spec; CMake and C++ read
+project (currently rpm/harbour-spinfish.spec; CMake and C++ read
 VERSION directly at configure time).
 
 Options:

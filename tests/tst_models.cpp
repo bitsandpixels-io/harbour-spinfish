@@ -360,8 +360,8 @@ private slots:
     void startupSelectsLocalPlayerWhenLocalPlaybackEnabled()
     {
         QStandardPaths::setTestModeEnabled(true);
-        QCoreApplication::setOrganizationName(QStringLiteral("harbour-music-assistant-test"));
-        QCoreApplication::setApplicationName(QStringLiteral("harbour-music-assistant-test"));
+        QCoreApplication::setOrganizationName(QStringLiteral("harbour-spinfish-test"));
+        QCoreApplication::setApplicationName(QStringLiteral("harbour-spinfish-test"));
 
         ma::SettingsStore settings;
         settings.setSendspinEnabled(true);
@@ -465,8 +465,8 @@ private slots:
     void unifiedClientIdAndExternalHttpsProxyFallback()
     {
         QStandardPaths::setTestModeEnabled(true);
-        QCoreApplication::setOrganizationName(QStringLiteral("harbour-music-assistant-test"));
-        QCoreApplication::setApplicationName(QStringLiteral("harbour-music-assistant-test"));
+        QCoreApplication::setOrganizationName(QStringLiteral("harbour-spinfish-test"));
+        QCoreApplication::setApplicationName(QStringLiteral("harbour-spinfish-test"));
 
         QByteArray priv, pub;
         QVERIFY(ma::NoiseSession::generateStaticKeyPair(priv, pub));

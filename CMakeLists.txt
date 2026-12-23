@@ -9,7 +9,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/VERSION"
 )
 
-project(harbour-music-assistant VERSION "${APP_VERSION}" LANGUAGES C CXX)
+project(harbour-spinfish VERSION "${APP_VERSION}" LANGUAGES C CXX)
 
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/AppVersion.h.in"

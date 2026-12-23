@@ -73,8 +73,8 @@ private slots:
     void initTestCase()
     {
         QStandardPaths::setTestModeEnabled(true);
-        QCoreApplication::setOrganizationName(QStringLiteral("harbour-music-assistant-test"));
-        QCoreApplication::setApplicationName(QStringLiteral("harbour-music-assistant-test"));
+        QCoreApplication::setOrganizationName(QStringLiteral("harbour-spinfish-test"));
+        QCoreApplication::setApplicationName(QStringLiteral("harbour-spinfish-test"));
     }
 
     void bluetoothOffsetAndDisconnectAutoPause()

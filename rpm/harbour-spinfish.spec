@@ -1,9 +1,9 @@
-Name:       harbour-music-assistant
-Summary:    Native Music Assistant client for Sailfish OS
+Name:       harbour-spinfish
+Summary:    Spinfish — native Music Assistant client for Sailfish OS
 Version:    0.2.0
 Release:    1
 License:    MIT and BSD-3-Clause and MPLv2.0
-URL:        https://github.com/music-assistant/harbour-music-assistant
+URL:        https://github.com/music-assistant/harbour-spinfish
 Source0:    %{name}-%{version}.tar.bz2
 
 Requires:   sailfishsilica-qt5 >= 0.10.9
@@ -31,9 +31,9 @@ BuildRequires:  cmake
 BuildRequires:  desktop-file-utils
 
 %description
-Native Sailfish OS client for Music Assistant featuring library browsing,
-queue and player group control, WebRTC remote access, and local/Bluetooth
-playback via Sendspin.
+Spinfish is a native Sailfish OS client for Music Assistant featuring library
+browsing, queue and player group control, WebRTC remote access, and
+local/Bluetooth playback via Sendspin.
 
 %prep
 %setup -q -n %{name}-%{version}

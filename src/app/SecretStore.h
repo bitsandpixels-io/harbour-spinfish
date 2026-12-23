@@ -20,7 +20,7 @@ namespace ma {
  * @brief Encrypted credential and key store backed by Sailfish.Secrets.
  *
  * Stores the Music Assistant server URL, access token, and Sendspin
- * cryptographic material inside the "HarbourMusicAssistant" collection.
+ * cryptographic material inside the "HarbourSpinfish" collection.
  *
  * Note: Sailfish's default SQLCipher storage plugin requires collection names
  * to be at most 31 characters and contain only ASCII alphanumeric characters.
@@ -30,7 +30,7 @@ class SecretStore : public QObject
     Q_OBJECT
 
 public:
-    static constexpr const char *kCollectionName = "HarbourMusicAssistant";
+    static constexpr const char *kCollectionName = "HarbourSpinfish";
     static constexpr const char *kKeyServerUrl = "ma_server_url";
     static constexpr const char *kKeyAccessToken = "ma_access_token";
     static constexpr const char *kKeySendspinPriv = "sendspin_x25519_priv";

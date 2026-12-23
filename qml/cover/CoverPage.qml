@@ -47,7 +47,7 @@ CoverBackground {
                       ? qsTr("Disconnected")
                       : (appController.playerModel.hasActiveMedia
                          ? appController.playerModel.activeTitle
-                         : qsTr("Music Assistant"))
+                         : qsTr("Spinfish"))
                 color: Theme.primaryColor
                 font.pixelSize: Theme.fontSizeMedium
                 wrapMode: Text.Wrap

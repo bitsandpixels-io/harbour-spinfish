@@ -1,9 +1,9 @@
 Third-Party Licenses and Notices
 ================================
 
-harbour-music-assistant is licensed under the MIT License (see LICENSE).
+harbour-spinfish is licensed under the MIT License (see LICENSE).
 This file lists the licenses and copyright notices of third-party dependencies
-used by harbour-music-assistant.
+used by harbour-spinfish.
 
 --------------------------------------------------------------------------------
 1. Bundled / Statically Linked Third-Party Dependencies

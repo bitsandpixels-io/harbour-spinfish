@@ -18,7 +18,7 @@
 namespace ma {
 
 namespace {
-constexpr auto kUserAgent = "harbour-music-assistant/" APP_VERSION;
+constexpr auto kUserAgent = "harbour-spinfish/" APP_VERSION;
 } // namespace
 
 MaHttpClient::MaHttpClient(SettingsStore *settings, QObject *parent)
@@ -66,7 +66,7 @@ void MaHttpClient::login(const QUrl &baseUrl,
     QJsonObject body;
     body.insert(QStringLiteral("provider_id"), QStringLiteral("builtin"));
     body.insert(QStringLiteral("credentials"), credentials);
-    body.insert(QStringLiteral("device_name"), QStringLiteral("harbour-music-assistant"));
+    body.insert(QStringLiteral("device_name"), QStringLiteral("harbour-spinfish"));
     const QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
 
     QNetworkReply *reply = m_nam->post(req, payload);

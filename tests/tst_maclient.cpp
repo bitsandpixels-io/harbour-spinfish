@@ -146,8 +146,8 @@ private slots:
     void initTestCase()
     {
         QStandardPaths::setTestModeEnabled(true);
-        QCoreApplication::setOrganizationName(QStringLiteral("harbour-music-assistant-test"));
-        QCoreApplication::setApplicationName(QStringLiteral("harbour-music-assistant-test"));
+        QCoreApplication::setOrganizationName(QStringLiteral("harbour-spinfish-test"));
+        QCoreApplication::setApplicationName(QStringLiteral("harbour-spinfish-test"));
     }
 
     void buildWebSocketUrl()
@@ -616,7 +616,7 @@ private slots:
         const QJsonObject sentJson = QJsonDocument::fromJson(capturedRequest.mid(headerEnd + 4)).object();
         QCOMPARE(sentJson.value(QStringLiteral("provider_id")).toString(), QStringLiteral("builtin"));
         QCOMPARE(sentJson.value(QStringLiteral("device_name")).toString(),
-                 QStringLiteral("harbour-music-assistant"));
+                 QStringLiteral("harbour-spinfish"));
         const QJsonObject sentCreds = sentJson.value(QStringLiteral("credentials")).toObject();
         QCOMPARE(sentCreds.value(QStringLiteral("username")).toString(), QStringLiteral("alice"));
         QCOMPARE(sentCreds.value(QStringLiteral("password")).toString(), QStringLiteral("p@ss.w0rd#1"));

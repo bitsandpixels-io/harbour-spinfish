@@ -29,7 +29,7 @@ compile_commands.json
 *.dll
 *.exe
 *.qm
-/harbour-music-assistant
+/harbour-spinfish
 
 # IDE, editor, and OS files
 *.user
