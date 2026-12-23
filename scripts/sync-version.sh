@@ -166,7 +166,7 @@ if [[ "${SPEC_VERSION}" == "${APP_VERSION}" && "${SPEC_RELEASE}" == "${TARGET_RE
     exit 0
 fi
 
-RPM_DATE="$(LC_TIME=C date "+%a %b %d %Y")"
+RPM_DATE="$(LC_TIME=C date -u "+%a %b %d %Y")"
 TMP_SPEC="$(mktemp)"
 trap 'rm -f "${TMP_SPEC}"' EXIT
 
