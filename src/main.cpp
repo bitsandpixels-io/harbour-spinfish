@@ -34,7 +34,7 @@ int main(int argc, char *argv[])
     // Match [X-Sailjail] OrganizationName and ApplicationName in .desktop before
     // any QStandardPaths or Sailfish.Secrets calls. If these drift by even one
     // character, Sailjail silently sends config/cache/secrets to limbo.
-    QCoreApplication::setOrganizationName(QStringLiteral("org.musicassistant"));
+    QCoreApplication::setOrganizationName(QStringLiteral("org.bitsandpixels.musicassistant"));
     QCoreApplication::setApplicationName(QStringLiteral("harbour-music-assistant"));
     QCoreApplication::setApplicationVersion(QStringLiteral(APP_VERSION));
 

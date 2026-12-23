@@ -9,5 +9,5 @@ Categories=AudioVideo;Audio;Player;
 
 [X-Sailjail]
 Permissions=Internet;Audio;Bluetooth;Secrets;
-OrganizationName=org.musicassistant
+OrganizationName=org.bitsandpixels.musicassistant
 ApplicationName=harbour-music-assistant
