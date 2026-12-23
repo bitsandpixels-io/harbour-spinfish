@@ -40,6 +40,61 @@ sfdk config --global --push package.signing-passphrase-file /path/to/passphrase.
 
 Set `SFDK_BIN=/path/to/sfdk` or `SFOS_VERSION=<version>` if needed.
 
+## Debugging on the SFDK Emulator
+
+Use [`scripts/sfdk-debug.sh`](scripts/sfdk-debug.sh) to configure and debug the application on the Sailfish OS emulator with full debug symbols (`-debuginfo` / `-debugsource`), `sp-rich-core` crashdump capture, GDB/QML stacktraces, and live `systemd-journald` streaming:
+
+```bash
+# 1. One-time emulator & SFDK setup (sets default device, installs sp-rich-core,
+#    sp-rich-core-postproc, gdb, gdb-qml-stacktrace, configures persistent
+#    unthrottled journald + full core/stacktrace capture)
+./scripts/sfdk-debug.sh setup
+
+# 2. Build debug RPMs (+ -debuginfo / -debugsource) and deploy to the emulator
+./scripts/sfdk-debug.sh deploy
+
+# 3. Launch under Sailjail and stream live application logs from the emulator
+./scripts/sfdk-debug.sh run
+
+# Stream emulator journal without relaunching (--all for full system journal)
+./scripts/sfdk-debug.sh journal
+
+# Attach GDB via sfdk debug (or 'gdb start' / 'gdb load-core')
+./scripts/sfdk-debug.sh gdb attach
+./scripts/sfdk-debug.sh gdb start
+
+# Inspect, pull, or debug captured crashdumps (/var/cache/core-dumps/*.rcore.lzo)
+./scripts/sfdk-debug.sh crashdumps list
+./scripts/sfdk-debug.sh crashdumps inspect
+./scripts/sfdk-debug.sh crashdumps pull
+./scripts/sfdk-debug.sh gdb load-core
+```
+
+### UI Remote Control & Automated Tests
+
+Use [`scripts/sfdk-ui.sh`](scripts/sfdk-ui.sh) (CLI) or [`scripts/sfdk_ui.py`](scripts/sfdk_ui.py) (`EmulatorUI` Python class) to drive touch, swipe, keyboard, and screenshot operations via a persistent `/dev/uinput` daemon (`sfdk-ui-inputd`) on the emulator:
+
+```bash
+# 1. Install and start sfdk-ui-inputd (virtual touch + keyboard) on the emulator
+./scripts/sfdk-ui.sh setup
+
+# 2. Wake/unlock display and launch the app
+./scripts/sfdk-ui.sh launch
+
+# 3. Remote input operations (native 1032x2272 coords, --norm 0..1, or --shot screenshot coords)
+./scripts/sfdk-ui.sh click 300 830
+./scripts/sfdk-ui.sh long-press 300 830
+./scripts/sfdk-ui.sh swipe 516 1400 516 900 --duration-ms 250
+./scripts/sfdk-ui.sh scroll down
+./scripts/sfdk-ui.sh edge-swipe left
+./scripts/sfdk-ui.sh text "http://192.168.0.82:8095" --clear
+./scripts/sfdk-ui.sh key enter
+
+# 4. Capture PNG screenshot and inspect status
+./scripts/sfdk-ui.sh screenshot build/screenshots/screen.png
+./scripts/sfdk-ui.sh status
+```
+
 ## Version Management
 
 The single source of truth for the application version is [`VERSION`](VERSION). CMake reads `VERSION` at configure time to generate `AppVersion.h` for C++ (`QCoreApplication::applicationVersion()`, HTTP `User-Agent`, and Sendspin `software_version`).
@@ -54,3 +109,11 @@ The single source of truth for the application version is [`VERSION`](VERSION). 
 # Bump version (patch | minor | major | X.Y.Z), sync spec, commit, and create annotated tag vX.Y.Z
 ./scripts/bump-version.sh patch -m "Bug fixes and stability improvements"
 ```
+
+## CI / CD & Automated Releases
+
+GitHub Actions workflows in [`.github/workflows/`](.github/workflows/) run on standard `ubuntu-latest` runners using only MIT-licensed official GitHub actions, GitHub CLI (`gh`), and the official Sailfish OS Platform SDK (`https://releases.sailfishos.org/sdk/`):
+
+- **CI ([`ci.yml`](.github/workflows/ci.yml))**: Runs on pushes and pull requests to `main`/`master`. Verifies `VERSION` ↔ `.spec` synchronization, runs the `i486` `ctest` unit test suite, and builds + validates (`harbour`, `rpmlint`, `rpmspec`) RPM packages for `aarch64`, `armv7hl`, and `i486`.
+- **Release ([`release.yml`](.github/workflows/release.yml))**: Runs on `v*` tags (or manual dispatch). Verifies that the tag matches `VERSION`, runs the `i486` unit test suite, builds and validates RPMs for all three architectures (`aarch64`, `armv7hl`, `i486`), generates `SHA256SUMS.txt`, and publishes a GitHub Release with all RPM assets attached.
+- **Optional GPG Signing in CI**: Configure `RPM_GPG_PRIVATE_KEY` (and `RPM_GPG_PASSPHRASE` if the key is passphrase-protected) in repository secrets to automatically sign release RPMs with GnuPG (`rpmsign`) and attach `RPM-GPG-KEY.asc`.

@@ -39,12 +39,14 @@ playback via Sendspin.
 %setup -q -n %{name}-%{version}
 
 %build
-%cmake -DBUILD_TESTING=OFF
+%cmake -DBUILD_TESTING=OFF %{?_with_debug:-DCMAKE_BUILD_TYPE=Debug}
 %make_build
 
 %install
 %make_install
+%if 0%{!?__debug_package:1}
 strip %{buildroot}%{_bindir}/%{name}
+%endif
 
 desktop-file-install --delete-original \
   --dir %{buildroot}%{_datadir}/applications \
