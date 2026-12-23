@@ -2,6 +2,7 @@ import QtQuick 2.6
 import Sailfish.Silica 1.0
 import Amber.Mpris 1.0
 import Sailfish.Bluetooth 1.0
+import harbour.musicassistant 1.0
 import "pages"
 import "components"
 
@@ -115,28 +116,37 @@ ApplicationWindow {
         serviceName: "harbour-music-assistant"
         identity: qsTr("Music Assistant")
         desktopEntry: "harbour-music-assistant"
-        canControl: appController.mprisAdapter.canControl
+        // Amber.Mpris locks canControl, hasShuffle, and hasLoopStatus after the first
+        // controller connects, so they must remain constant for MprisPlayer's lifetime.
+        canControl: true
         canPlay: appController.mprisAdapter.canPlay
         canPause: appController.mprisAdapter.canPause
         canGoNext: appController.mprisAdapter.canGoNext
         canGoPrevious: appController.mprisAdapter.canGoPrevious
         canSeek: appController.mprisAdapter.canSeek
-        hasShuffle: appController.mprisAdapter.hasShuffle
-        hasLoopStatus: appController.mprisAdapter.hasLoopStatus
-        playbackStatus: appController.mprisAdapter.playbackStatus
+        hasShuffle: true
+        hasLoopStatus: true
+        playbackStatus: appController.mprisAdapter.playbackStatus === MprisAdapter.Playing
+                        ? Mpris.Playing
+                        : (appController.mprisAdapter.playbackStatus === MprisAdapter.Paused
+                           ? Mpris.Paused : Mpris.Stopped)
         shuffle: appController.mprisAdapter.shuffle
-        loopStatus: appController.mprisAdapter.loopStatus
+        loopStatus: appController.mprisAdapter.loopStatus === MprisAdapter.LoopTrack
+                    ? Mpris.LoopTrack
+                    : (appController.mprisAdapter.loopStatus === MprisAdapter.LoopPlaylist
+                       ? Mpris.LoopPlaylist : Mpris.LoopNone)
         volume: appController.mprisAdapter.volume
-        position: appController.mprisAdapter.positionUs
+        position: appController.mprisAdapter.positionMs
 
+        onPositionRequested: appController.mprisAdapter.refreshPosition()
         onPlayRequested: appController.mprisAdapter.handlePlay()
         onPauseRequested: appController.mprisAdapter.handlePause()
         onPlayPauseRequested: appController.mprisAdapter.handlePlayPause()
         onStopRequested: appController.mprisAdapter.handleStop()
         onNextRequested: appController.mprisAdapter.handleNext()
         onPreviousRequested: appController.mprisAdapter.handlePrevious()
-        onSeekRequested: appController.mprisAdapter.handleSeek(offset)
-        onSetPositionRequested: appController.mprisAdapter.handleSetPosition(position)
+        onSeekRequested: appController.mprisAdapter.handleSeekMs(offset)
+        onSetPositionRequested: appController.mprisAdapter.handleSetPositionMs(trackId, position)
         onShuffleRequested: appController.mprisAdapter.handleShuffle(shuffle)
         onLoopStatusRequested: appController.mprisAdapter.handleLoopStatus(loopStatus)
         onVolumeRequested: appController.mprisAdapter.handleVolume(volume)
@@ -160,7 +170,7 @@ ApplicationWindow {
     Binding {
         target: mprisPlayer.metaData
         property: "duration"
-        value: appController.mprisAdapter.durationUs
+        value: appController.mprisAdapter.durationMs
     }
     Binding {
         target: mprisPlayer.metaData

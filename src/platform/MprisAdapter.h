@@ -30,7 +30,9 @@ class MprisAdapter : public QObject
     Q_PROPERTY(int loopStatus READ loopStatus NOTIFY stateChanged)
     Q_PROPERTY(double volume READ volume NOTIFY stateChanged)
     Q_PROPERTY(qlonglong positionUs READ positionUs NOTIFY positionChanged)
+    Q_PROPERTY(qlonglong positionMs READ positionMs NOTIFY positionChanged)
     Q_PROPERTY(qlonglong durationUs READ durationUs NOTIFY metaDataChanged)
+    Q_PROPERTY(qlonglong durationMs READ durationMs NOTIFY metaDataChanged)
     Q_PROPERTY(QString title READ title NOTIFY metaDataChanged)
     Q_PROPERTY(QString artist READ artist NOTIFY metaDataChanged)
     Q_PROPERTY(QString album READ album NOTIFY metaDataChanged)
@@ -44,6 +46,7 @@ public:
         Playing = 1,
         Paused = 2
     };
+    Q_ENUM(PlaybackStatus)
 
     // Matches Amber::Mpris::LoopStatus enum values.
     enum LoopStatus {
@@ -51,6 +54,7 @@ public:
         LoopTrack = 1,
         LoopPlaylist = 2
     };
+    Q_ENUM(LoopStatus)
 
     explicit MprisAdapter(PlayerListModel *players,
                           MaClient *client,
@@ -77,7 +81,9 @@ public:
     int loopStatus() const;
     double volume() const;
     qlonglong positionUs() const;
+    qlonglong positionMs() const;
     qlonglong durationUs() const;
+    qlonglong durationMs() const;
     QString title() const;
     QString artist() const;
     QString album() const;
@@ -92,7 +98,10 @@ public:
     Q_INVOKABLE void handleNext();
     Q_INVOKABLE void handlePrevious();
     Q_INVOKABLE void handleSeek(qlonglong offsetUs);
+    Q_INVOKABLE void handleSeekMs(qlonglong offsetMs);
     Q_INVOKABLE void handleSetPosition(qlonglong positionUs);
+    Q_INVOKABLE void handleSetPositionMs(const QString &trackId, qlonglong positionMs);
+    Q_INVOKABLE void refreshPosition();
     Q_INVOKABLE void handleShuffle(bool shuffle);
     Q_INVOKABLE void handleLoopStatus(int loopStatus);
     Q_INVOKABLE void handleVolume(double volume);

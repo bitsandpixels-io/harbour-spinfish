@@ -28,11 +28,38 @@ class DummyTransport : public ma::IMaTransport
     Q_OBJECT
 public:
     explicit DummyTransport(QObject *parent = nullptr) : IMaTransport(parent) {}
-    ConnectionState state() const override { return ConnectionState::Disconnected; }
-    void connectToServer(const QUrl &) override {}
-    void disconnectFromServer() override {}
+    ConnectionState state() const override { return m_state; }
+    void connectToServer(const QUrl &) override
+    {
+        m_state = ConnectionState::Connected;
+        emit stateChanged(m_state);
+        emit connected();
+    }
+    void disconnectFromServer() override
+    {
+        m_state = ConnectionState::Disconnected;
+        emit stateChanged(m_state);
+        emit disconnected(QString());
+    }
     void haltReconnect() override {}
-    void sendTextMessage(const QString &msg) override { sent.append(msg); }
+    void sendTextMessage(const QString &msg) override
+    {
+        sent.append(msg);
+        const QJsonObject obj = QJsonDocument::fromJson(msg.toUtf8()).object();
+        const QString cmd = obj.value(QStringLiteral("command")).toString();
+        const QString msgId = obj.value(QStringLiteral("message_id")).toString();
+        if (cmd == QLatin1String("auth")) {
+            respond(msgId, QJsonObject{{QStringLiteral("authenticated"), true}});
+        } else if (cmd == QLatin1String("server/info")) {
+            respond(msgId, QJsonObject{{QStringLiteral("schema_version"), 28}});
+        }
+    }
+    void respond(const QString &msgId, const QJsonValue &result)
+    {
+        QJsonObject resp{{QStringLiteral("message_id"), msgId}, {QStringLiteral("result"), result}};
+        emit textMessageReceived(QString::fromUtf8(QJsonDocument(resp).toJson(QJsonDocument::Compact)));
+    }
+    ConnectionState m_state = ConnectionState::Disconnected;
     QStringList sent;
 };
 
@@ -100,6 +127,9 @@ private slots:
         QCOMPARE(mpris.playbackStatus(), static_cast<int>(ma::MprisAdapter::Stopped));
         QCOMPARE(mpris.canControl(), false);
         QCOMPARE(mpris.loopStatus(), static_cast<int>(ma::MprisAdapter::LoopNone));
+        QCOMPARE(mpris.trackId(), QStringLiteral("/org/mpris/MediaPlayer2/TrackList/NoTrack"));
+        QCOMPARE(mpris.durationMs(), 0LL);
+        QCOMPARE(mpris.positionMs(), 0LL);
     }
 
     void systemVolumeStepConversion()
@@ -126,6 +156,9 @@ private slots:
 
         DummyTransport transport;
         ma::MaClient client(&transport);
+        client.connectAndAuthenticate(QUrl(QStringLiteral("http://localhost:8095")),
+                                      QStringLiteral("tok"));
+        QCOMPARE(client.state(), ma::MaClient::ClientState::Ready);
         ma::PlayerListModel players(&client, &settings);
         ma::SendspinPlayer sendspin(&settings);
         sendspin.setLocalVolume(42);
@@ -178,9 +211,13 @@ private slots:
             QMetaObject::invokeMethod(&transport, "textMessageReceived",
                                       Q_ARG(QString, QString::fromUtf8(QJsonDocument(msg).toJson(QJsonDocument::Compact))));
         };
+        // Before the local player registers, MPRIS falls back to the active remote player.
         emitEvent(QStringLiteral("player_added"), remotePlayer);
-        emitEvent(QStringLiteral("player_added"), localPlayer);
         emitEvent(QStringLiteral("queue_added"), remoteQueue);
+        QCOMPARE(mpris.targetPlayerId(), QStringLiteral("living_room"));
+        QVERIFY(qAbs(mpris.volume() - 0.85) < 0.01);
+
+        emitEvent(QStringLiteral("player_added"), localPlayer);
         emitEvent(QStringLiteral("queue_added"), localQueue);
 
         // Select the remote player in the UI; MPRIS must STILL stay tied to the local player.
@@ -189,7 +226,21 @@ private slots:
         QCOMPARE(mpris.targetPlayerId(), localId);
         QCOMPARE(mpris.playbackStatus(), static_cast<int>(ma::MprisAdapter::Playing));
         QCOMPARE(mpris.title(), QStringLiteral("Phone Track"));
+        QCOMPARE(mpris.durationMs(), 240000LL);
         QVERIFY(qAbs(mpris.volume() - 0.42) < 0.01);
+
+        // Seek / SetPosition in milliseconds; mismatched trackId must be ignored.
+        transport.sent.clear();
+        mpris.handleSetPositionMs(QStringLiteral("/org/musicassistant/track/wrong"), 30000);
+        QCOMPARE(transport.sent.size(), 0);
+        mpris.handleSetPositionMs(mpris.trackId(), 30000);
+        QCOMPARE(transport.sent.size(), 1);
+        QVERIFY(transport.sent.first().contains(QStringLiteral("\"position\":30")));
+
+        transport.sent.clear();
+        mpris.handleSeekMs(10000);
+        QCOMPARE(transport.sent.size(), 1);
+        QVERIFY(transport.sent.first().contains(QStringLiteral("\"position\":10")));
 
         // Disabling local playback falls back to the active UI selection.
         sendspin.setEnabled(false);

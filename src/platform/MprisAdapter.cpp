@@ -55,9 +55,12 @@ QString MprisAdapter::targetPlayerId() const
         return QString();
     }
     // Always bind hardware media/lockscreen keys to the local Sailfish player when
-    // Sendspin is enabled, even if the user is browsing/queueing on a remote speaker.
+    // Sendspin is enabled and registered, even if the user is browsing a remote speaker.
     if (m_sendspin && m_sendspin->enabled()) {
-        return m_players->localPlayerId();
+        const QString localId = m_players->localPlayerId();
+        if (!localId.isEmpty()) {
+            return localId;
+        }
     }
     return m_players->activePlayerId();
 }
@@ -150,10 +153,10 @@ int MprisAdapter::loopStatus() const
 
 double MprisAdapter::volume() const
 {
-    if (m_sendspin && m_sendspin->enabled()) {
+    const QString pid = targetPlayerId();
+    if (m_sendspin && m_sendspin->enabled() && m_players && pid == m_players->localPlayerId() && !pid.isEmpty()) {
         return static_cast<double>(m_sendspin->volume()) / 100.0;
     }
-    const QString pid = targetPlayerId();
     return (m_players && !pid.isEmpty())
                ? (static_cast<double>(m_players->volumeForPlayer(pid)) / 100.0)
                : 0.0;
@@ -167,11 +170,27 @@ qlonglong MprisAdapter::positionUs() const
                : 0;
 }
 
+qlonglong MprisAdapter::positionMs() const
+{
+    const QString pid = targetPlayerId();
+    return (m_players && !pid.isEmpty())
+               ? static_cast<qlonglong>(m_players->elapsedTimeForPlayer(pid) * 1000.0)
+               : 0;
+}
+
 qlonglong MprisAdapter::durationUs() const
 {
     const QString pid = targetPlayerId();
     return (m_players && !pid.isEmpty())
                ? static_cast<qlonglong>(m_players->durationForPlayer(pid) * 1000000.0)
+               : 0;
+}
+
+qlonglong MprisAdapter::durationMs() const
+{
+    const QString pid = targetPlayerId();
+    return (m_players && !pid.isEmpty())
+               ? static_cast<qlonglong>(m_players->durationForPlayer(pid) * 1000.0)
                : 0;
 }
 
@@ -202,7 +221,7 @@ QString MprisAdapter::trackId() const
 {
     const QString pid = targetPlayerId();
     if (!m_players || pid.isEmpty()) {
-        return QString();
+        return QStringLiteral("/org/mpris/MediaPlayer2/TrackList/NoTrack");
     }
     const QString uri = m_players->itemUriForPlayer(pid);
     if (uri.isEmpty()) {
@@ -301,6 +320,16 @@ void MprisAdapter::handleSeek(qlonglong offsetUs)
     m_players->seek(targetSec, pid);
 }
 
+void MprisAdapter::handleSeekMs(qlonglong offsetMs)
+{
+    const QString pid = targetPlayerId();
+    if (!m_players || pid.isEmpty()) {
+        return;
+    }
+    const double targetSec = qMax(0.0, m_players->elapsedTimeForPlayer(pid) + (static_cast<double>(offsetMs) / 1000.0));
+    m_players->seek(targetSec, pid);
+}
+
 void MprisAdapter::handleSetPosition(qlonglong positionUs)
 {
     const QString pid = targetPlayerId();
@@ -308,6 +337,23 @@ void MprisAdapter::handleSetPosition(qlonglong positionUs)
         return;
     }
     m_players->seek(qMax(0.0, static_cast<double>(positionUs) / 1000000.0), pid);
+}
+
+void MprisAdapter::handleSetPositionMs(const QString &requestedTrackId, qlonglong positionMs)
+{
+    const QString pid = targetPlayerId();
+    if (!m_players || pid.isEmpty()) {
+        return;
+    }
+    if (!requestedTrackId.isEmpty() && requestedTrackId != trackId()) {
+        return;
+    }
+    m_players->seek(qMax(0.0, static_cast<double>(positionMs) / 1000.0), pid);
+}
+
+void MprisAdapter::refreshPosition()
+{
+    emit positionChanged();
 }
 
 void MprisAdapter::handleShuffle(bool shuffle)
@@ -363,10 +409,10 @@ void MprisAdapter::handleLoopStatus(int loopStatus)
 void MprisAdapter::handleVolume(double volume)
 {
     const int pct = qBound(0, static_cast<int>(volume * 100.0 + 0.5), 100);
-    if (m_sendspin && m_sendspin->enabled()) {
+    const QString pid = targetPlayerId();
+    if (m_sendspin && m_sendspin->enabled() && m_players && pid == m_players->localPlayerId() && !pid.isEmpty()) {
         m_sendspin->setLocalVolume(pct);
     }
-    const QString pid = targetPlayerId();
     if (m_players && !pid.isEmpty()) {
         m_players->setVolume(pid, pct);
     }
