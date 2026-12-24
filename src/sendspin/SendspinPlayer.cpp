@@ -214,7 +214,7 @@ SendspinPlayer::SendspinPlayer(SettingsStore *settings,
     connect(&m_stateTimer, &QTimer::timeout, this, &SendspinPlayer::onStateTimer);
 
     m_reconnectTimer.setSingleShot(true);
-    m_reconnectTimer.setInterval(4000);
+    m_reconnectTimer.setInterval(2000);
     connect(&m_reconnectTimer, &QTimer::timeout, this, &SendspinPlayer::reconnect);
 
     m_initialStateFallbackTimer.setSingleShot(true);
@@ -303,6 +303,7 @@ void SendspinPlayer::setWebRtcSession(WebRtcSession *session)
 
 void SendspinPlayer::setServerEndpoint(const QUrl &maBaseUrl, const QString &authToken)
 {
+    const bool sameEndpoint = (m_maBaseUrl == maBaseUrl && m_authToken == authToken);
     m_maBaseUrl = maBaseUrl;
     m_authToken = authToken;
     m_shouldBeConnected = m_enabled && m_maBaseUrl.isValid();
@@ -315,7 +316,11 @@ void SendspinPlayer::setServerEndpoint(const QUrl &maBaseUrl, const QString &aut
         }
     }
     if (!m_generatingUnifiedKey) {
-        reconnect();
+        if (sameEndpoint && m_connected) {
+            onAppActivated();
+        } else {
+            reconnect();
+        }
     }
 }
 
@@ -879,12 +884,16 @@ void SendspinPlayer::onTransportConnected()
     if (sender() && sender() != m_activeTransport) {
         return;
     }
+    m_reconnectTimer.stop();
     m_connected = true;
     m_serverHelloReceived = false;
     m_initialStateSent = false;
     m_initialStateFallbackTimer.stop();
     m_clockSync.reset();
     m_clockSamplesSent = 0;
+    m_unansweredTimePings = 0;
+    m_lastServerActivityUs = m_clockSync.nowLocalUs();
+    m_lastClockTickUs = m_lastServerActivityUs;
     setStatusText(tr("Handshaking Sendspin..."));
     emit connectionStateChanged();
 
@@ -921,6 +930,8 @@ void SendspinPlayer::onTransportText(const QString &json)
     if (sender() && sender() != m_activeTransport) {
         return;
     }
+    m_unansweredTimePings = 0;
+    m_lastServerActivityUs = m_clockSync.nowLocalUs();
     const QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8());
     if (!doc.isObject()) {
         return;
@@ -958,11 +969,16 @@ void SendspinPlayer::onTransportBinary(const QByteArray &data)
     if (sender() && sender() != m_activeTransport) {
         return;
     }
+    m_unansweredTimePings = 0;
+    m_lastServerActivityUs = m_clockSync.nowLocalUs();
     if (data.isEmpty()) {
         return;
     }
     const quint8 msgType = static_cast<quint8>(data.at(0));
     if (msgType == kSendspinMsgPlayerAudio) {
+        if (m_streamActive && m_audioSink && m_audioSink->needsRecovery()) {
+            QMetaObject::invokeMethod(m_audioSink, "ensureActive", Qt::QueuedConnection);
+        }
         if (m_detectedAudioHeaderBytes == 0) {
             m_detectedAudioHeaderBytes = detectAudioHeaderBytes(data);
         }
@@ -1016,11 +1032,52 @@ void SendspinPlayer::onOnlineStateChanged(bool isOnline)
         m_clockSamplesSent = 0;
         m_clockTimer.setInterval(250);
         m_clockTimer.start();
+        m_lastClockTickUs = m_clockSync.nowLocalUs();
+        sendClientTime();
+    }
+}
+
+void SendspinPlayer::onAppActivated()
+{
+    if (!m_enabled || !m_shouldBeConnected || !m_maBaseUrl.isValid()) {
+        return;
+    }
+    if (!m_connected) {
+        if (!m_activeTransport || m_activeTransport->state() == ISendspinTransport::State::Disconnected) {
+            reconnect();
+        }
+        return;
+    }
+    m_clockSamplesSent = 0;
+    m_clockTimer.setInterval(250);
+    m_clockTimer.start();
+    m_lastClockTickUs = m_clockSync.nowLocalUs();
+    sendClientTime();
+    if (m_streamActive && m_audioSink && m_audioSink->needsRecovery()) {
+        QMetaObject::invokeMethod(m_audioSink, "ensureActive", Qt::QueuedConnection);
     }
 }
 
 void SendspinPlayer::onClockTimer()
 {
+    const qint64 nowUs = m_clockSync.nowLocalUs();
+    if (m_lastClockTickUs > 0 && (nowUs - m_lastClockTickUs) > 5000000LL) {
+        // Woke after CPU sleep/stall: re-run fast clock sync burst.
+        m_clockSamplesSent = 0;
+        m_clockTimer.setInterval(250);
+    }
+    m_lastClockTickUs = nowUs;
+
+    ++m_unansweredTimePings;
+    if (m_unansweredTimePings >= 5
+        && m_lastServerActivityUs > 0
+        && (nowUs - m_lastServerActivityUs) >= 10000000LL) {
+        // Connection has gone silent / half-open; force a clean reconnect.
+        m_unansweredTimePings = 0;
+        reconnect();
+        return;
+    }
+
     sendClientTime();
     ++m_clockSamplesSent;
     if (m_clockSamplesSent >= 10 && m_clockTimer.interval() < 2000) {
@@ -1042,8 +1099,8 @@ void SendspinPlayer::onSystemAudioInterrupted()
     if (m_playing) {
         sendControllerCommand(QStringLiteral("pause"));
         setPlaying(false);
+        emit interruptedBySystem();
     }
-    emit interruptedBySystem();
 }
 
 void SendspinPlayer::onSystemVolumeAvailableChanged()
@@ -1321,6 +1378,17 @@ void SendspinPlayer::handleStreamStart(const QJsonObject &payload)
                              .arg(codec.toUpper(), formatSampleRateKhz(sampleRate))
                              .arg(bitDepth);
     emit streamInfoChanged();
+
+    if (m_connected) {
+        const qint64 nowUs = m_clockSync.nowLocalUs();
+        if (m_lastClockTickUs == 0 || (nowUs - m_lastClockTickUs) > 2000000LL) {
+            m_clockSamplesSent = 0;
+            m_clockTimer.setInterval(250);
+            m_clockTimer.start();
+            m_lastClockTickUs = nowUs;
+            sendClientTime();
+        }
+    }
 }
 
 void SendspinPlayer::handleStreamClear()
@@ -1389,7 +1457,11 @@ void SendspinPlayer::handleServerState(const QJsonObject &payload)
 {
     const QString playbackState = payload.value(QStringLiteral("playback_state")).toString();
     if (!playbackState.isEmpty()) {
-        setPlaying(playbackState == QLatin1String("playing") && m_streamActive);
+        const bool nowPlaying = (playbackState == QLatin1String("playing") && m_streamActive);
+        setPlaying(nowPlaying);
+        if (nowPlaying && m_audioSink && m_audioSink->needsRecovery()) {
+            QMetaObject::invokeMethod(m_audioSink, "ensureActive", Qt::QueuedConnection);
+        }
     }
 }
 

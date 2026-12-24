@@ -68,6 +68,7 @@ private:
     QString m_authToken;
     Mode m_mode = Mode::Proxy;
     State m_state = State::Disconnected;
+    bool m_suppressDisconnectSignal = false;
 
     NoiseSession m_noise;
     NoiseSession::CipherSuite m_noiseSuite = NoiseSession::CipherSuite::AesGcm;

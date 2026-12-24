@@ -87,6 +87,7 @@ void SendspinWsTransport::connectToEndpoint(const QUrl &wsUrl,
                                             const QString &authToken,
                                             Mode mode)
 {
+    m_handshakeTimer.stop();
     m_wsUrl = wsUrl;
     m_authToken = authToken;
     m_mode = mode;
@@ -98,10 +99,14 @@ void SendspinWsTransport::connectToEndpoint(const QUrl &wsUrl,
     }
 
     if (m_socket->state() != QAbstractSocket::UnconnectedState) {
+        m_suppressDisconnectSignal = true;
         m_socket->abort();
+        m_suppressDisconnectSignal = false;
     }
+    m_noise.clearSecrets();
 
     setState(State::Connecting);
+    m_handshakeTimer.start();
     // Qt 5.5.1 QWebSocket compatibility: open(const QUrl &) only.
     m_socket->open(m_wsUrl);
 }
@@ -194,7 +199,9 @@ void SendspinWsTransport::onSocketDisconnected()
     m_noise.clearSecrets();
     const QString reason = m_socket ? m_socket->closeReason() : QString();
     setState(State::Disconnected);
-    emit disconnected(reason);
+    if (!m_suppressDisconnectSignal) {
+        emit disconnected(reason);
+    }
 }
 
 void SendspinWsTransport::onSocketTextReceived(const QString &message)
@@ -278,6 +285,15 @@ void SendspinWsTransport::onSocketError(QAbstractSocket::SocketError error)
     Q_UNUSED(error)
     const QString msg = m_socket ? m_socket->errorString() : tr("Sendspin WebSocket error");
     emit transportError(msg);
+    if (m_socket && m_socket->state() == QAbstractSocket::UnconnectedState
+        && m_state != State::Disconnected) {
+        m_handshakeTimer.stop();
+        m_noise.clearSecrets();
+        setState(State::Disconnected);
+        if (!m_suppressDisconnectSignal) {
+            emit disconnected(msg);
+        }
+    }
 }
 
 void SendspinWsTransport::onSslErrors(const QList<QSslError> &errors)
@@ -292,8 +308,11 @@ void SendspinWsTransport::onSslErrors(const QList<QSslError> &errors)
         return;
     }
 
+    m_handshakeTimer.stop();
     if (m_socket) {
+        m_suppressDisconnectSignal = true;
         m_socket->abort();
+        m_suppressDisconnectSignal = false;
     }
     setState(State::Disconnected);
     emit tlsCertificateUntrusted(hostPort,
@@ -304,9 +323,21 @@ void SendspinWsTransport::onSslErrors(const QList<QSslError> &errors)
 
 void SendspinWsTransport::onHandshakeTimeout()
 {
-    if (m_state == State::Authenticating || m_state == State::Handshaking) {
-        emit transportError(tr("Sendspin handshake timed out"));
-        disconnectFromEndpoint();
+    if (m_state == State::Connecting
+        || m_state == State::Authenticating
+        || m_state == State::Handshaking) {
+        const QString msg = (m_state == State::Connecting)
+                                ? tr("Sendspin connection timed out")
+                                : tr("Sendspin handshake timed out");
+        emit transportError(msg);
+        if (m_socket && m_socket->state() != QAbstractSocket::UnconnectedState) {
+            m_suppressDisconnectSignal = true;
+            m_socket->abort();
+            m_suppressDisconnectSignal = false;
+        }
+        m_noise.clearSecrets();
+        setState(State::Disconnected);
+        emit disconnected(msg);
     }
 }
 

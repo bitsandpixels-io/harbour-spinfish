@@ -335,6 +335,54 @@ private slots:
             R"({"type":"server/command","payload":{"player":{"command":"mute","mute":true}}})"));
         QTRY_COMPARE_WITH_TIMEOUT(player.muted(), true, 2000);
 
+        // Calling setServerEndpoint with the same URL+token while connected must not drop the session.
+        receivedText.clear();
+        player.setServerEndpoint(QUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort())),
+                                 QStringLiteral("test-token"));
+        QTest::qWait(100);
+        QCOMPARE(player.connected(), true);
+        QVERIFY(!std::any_of(receivedText.cbegin(), receivedText.cend(), [](const QString &s) {
+            return s.contains(QStringLiteral("client/hello"));
+        }));
+
+        player.disconnectSession();
+        server.close();
+    }
+
+    void sendspinRecoversFromConnectFailureAndAppActivation()
+    {
+        QWebSocketServer server(QStringLiteral("mock-sendspin-rec"), QWebSocketServer::NonSecureMode);
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        const quint16 port = server.serverPort();
+        server.close(); // Port is currently closed so initial connect fails.
+
+        ma::SettingsStore settings;
+        settings.setSendspinEnabled(true);
+        settings.setSendspinMode(QStringLiteral("proxy"));
+        ma::SendspinPlayer player(&settings);
+        QSignalSpy errSpy(&player, &ma::SendspinPlayer::errorOccurred);
+
+        player.setServerEndpoint(QUrl(QStringLiteral("http://127.0.0.1:%1").arg(port)),
+                                 QStringLiteral("test-token"));
+        QTRY_VERIFY_WITH_TIMEOUT(errSpy.count() >= 1, 3000);
+        QCOMPARE(player.connected(), false);
+
+        // Now bring the server back up and simulate returning to foreground via onAppActivated().
+        QVERIFY(server.listen(QHostAddress::LocalHost, port));
+        QWebSocket *serverSock = nullptr;
+        QObject::connect(&server, &QWebSocketServer::newConnection, this, [&]() {
+            serverSock = server.nextPendingConnection();
+            QObject::connect(serverSock, &QWebSocket::textMessageReceived, this, [&](const QString &txt) {
+                const QJsonObject obj = QJsonDocument::fromJson(txt.toUtf8()).object();
+                if (obj.value(QStringLiteral("type")).toString() == QLatin1String("auth")) {
+                    serverSock->sendTextMessage(QStringLiteral(R"({"type":"auth_ok"})"));
+                }
+            });
+        });
+
+        player.onAppActivated();
+        QTRY_VERIFY_WITH_TIMEOUT(player.connected() && serverSock != nullptr, 3000);
+
         player.disconnectSession();
         server.close();
     }

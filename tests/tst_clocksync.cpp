@@ -77,6 +77,27 @@ private slots:
         reader.join();
         QVERIFY(true);
     }
+
+    void resetsRegressionOnClockJumpAfterSleep()
+    {
+        ma::ClockSyncFilter filter;
+        const int64_t initialOffset = 5000000LL;
+        for (int i = 0; i < 12; ++i) {
+            const int64_t t1 = 1000000LL + i * 1000000LL;
+            const int64_t midServer = t1 + 1000 + initialOffset;
+            QVERIFY(filter.addSample(t1, midServer - 50, midServer + 50, t1 + 2100));
+        }
+
+        // Simulate 300s deep sleep where local clock stalled at 13s while server clock advanced +300s.
+        const int64_t wakeT1 = 13000000LL;
+        const int64_t jumpedOffset = initialOffset + 300000000LL;
+        const int64_t wakeServer = wakeT1 + 1000 + jumpedOffset;
+        QVERIFY(filter.addSample(wakeT1, wakeServer - 50, wakeServer + 50, wakeT1 + 2100));
+        QCOMPARE(filter.sampleCount(), 1);
+
+        const int64_t mappedLocal = filter.serverToLocalUs(wakeT1 + jumpedOffset);
+        QVERIFY(qAbs(mappedLocal - wakeT1) < 2000);
+    }
 };
 
 QTEST_MAIN(ClockSyncTest)

@@ -102,6 +102,34 @@ private slots:
         QCOMPARE(out[0], uint8_t(0x77));
         QVERIFY(jb.stats().hardResyncs >= 1);
     }
+
+    void breaksFullRingDeadlockWhenStalledInFarFuture()
+    {
+        ma::JitterBuffer jb;
+        jb.setFormat(48000, 2, 2); // 192000 B/s
+
+        // Fill >= half the ring capacity with far-future audio (300s ahead) and no valid anchors.
+        const size_t chunkBytes = 192000;
+        std::vector<uint8_t> futureChunk(chunkBytes, 0x11);
+        for (int i = 0; i < 6; ++i) {
+            QCOMPARE(jb.push(futureChunk.data(), futureChunk.size(), 300000000LL + i * 1000000LL), chunkBytes);
+        }
+        QVERIFY(jb.availableBytes() >= ma::JitterBuffer::kRingCapacityBytes / 2);
+
+        std::vector<uint8_t> out(1920, 0xAA);
+        QCOMPARE(jb.pull(out.data(), out.size(), 0, 0), size_t(1920));
+        for (uint8_t b : out) {
+            QCOMPARE(b, uint8_t(0));
+        }
+        // Stalled buffer must be drained so newly arriving audio can play immediately.
+        QCOMPARE(jb.availableBytes(), size_t(0));
+        QVERIFY(jb.stats().hardResyncs >= 1);
+
+        std::vector<uint8_t> valid(1920, 0x5A);
+        QCOMPARE(jb.push(valid.data(), valid.size(), 0), size_t(1920));
+        QCOMPARE(jb.pull(out.data(), out.size(), 0, 0), size_t(1920));
+        QCOMPARE(out[0], uint8_t(0x5A));
+    }
 };
 
 QTEST_MAIN(JitterBufferTest)

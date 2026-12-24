@@ -60,6 +60,7 @@ public:
     /** @brief Probes whether 32-bit S32LE output is supported (PulseAudio on Sailfish hates packed 24-bit). */
     static int negotiateOutputBits(int sampleRate, int channels, int requestedBits);
     bool supports32Bit() const;
+    bool needsRecovery() const;
 
 public slots:
     /** @brief Probes default PulseAudio sink for 32-bit PCM support (run on Thread 3). */
@@ -71,6 +72,9 @@ public slots:
 
     /** @brief Cleanly stops QAudioOutput without tripping the ohm interruption signal. */
     void stopStream();
+
+    /** @brief Resumes or recreates QAudioOutput if suspended/stopped by system audio policy. */
+    void ensureActive();
     void setVolume(double linearVolume);
     void setMuted(bool muted);
     void setSoftwareVolumeBypass(bool bypass);
@@ -84,6 +88,7 @@ signals:
 private slots:
     void onAudioStateChanged(QAudio::State state);
     void onSuspendDebounceTimeout();
+    void onResumeCheckTimeout();
 
 private:
     void applyEffectiveVolume();
@@ -93,12 +98,19 @@ private:
     std::unique_ptr<QAudioOutput> m_audioOutput;
     std::unique_ptr<JitterIODevice> m_ioDevice;
     QTimer m_suspendDebounceTimer;
+    QTimer m_resumeCheckTimer;
     double m_linearVolume = 1.0;
     bool m_muted = false;
     bool m_softwareVolumeBypass = false;
     bool m_expectingStop = false;
     bool m_hasBeenActive = false;
+    bool m_streamConfigured = false;
+    int m_streamSampleRate = 48000;
+    int m_streamChannels = 2;
+    int m_streamOutputBits = 16;
+    int m_streamBufferMs = 250;
     std::atomic<bool> m_supports32Bit{false};
+    std::atomic<bool> m_needsRecovery{false};
 };
 
 } // namespace ma

@@ -6,16 +6,40 @@
 #include <algorithm>
 #include <cmath>
 
+#ifdef __linux__
+#include <time.h>
+#endif
+
 namespace ma {
 
 namespace {
 constexpr int kMaxRttWindow = 15;
 constexpr int kMaxRegressionPoints = 32;
+constexpr double kClockJumpResetThresholdUs = 250000.0; // 250 ms
+
+#if defined(__linux__) && defined(CLOCK_BOOTTIME)
+bool readBootTimeUs(int64_t &outUs)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) != 0) {
+        return false;
+    }
+    outUs = static_cast<int64_t>(ts.tv_sec) * 1000000LL + static_cast<int64_t>(ts.tv_nsec) / 1000LL;
+    return true;
+}
+#endif
 } // namespace
 
 ClockSyncFilter::ClockSyncFilter()
 {
     m_clock.start();
+#if defined(__linux__) && defined(CLOCK_BOOTTIME)
+    int64_t bootUs = 0;
+    if (readBootTimeUs(bootUs)) {
+        m_bootOriginUs = bootUs;
+        m_useBootTime = true;
+    }
+#endif
 }
 
 void ClockSyncFilter::reset()
@@ -32,6 +56,14 @@ void ClockSyncFilter::reset()
 
 int64_t ClockSyncFilter::nowLocalUs() const
 {
+#if defined(__linux__) && defined(CLOCK_BOOTTIME)
+    if (m_useBootTime) {
+        int64_t bootUs = 0;
+        if (readBootTimeUs(bootUs)) {
+            return bootUs - m_bootOriginUs;
+        }
+    }
+#endif
     return static_cast<int64_t>(m_clock.nsecsElapsed() / 1000LL);
 }
 
@@ -66,6 +98,22 @@ bool ClockSyncFilter::addSample(int64_t t1LocalUs,
     const int64_t localMidUs = (t1LocalUs + t4LocalUs) / 2;
     const double measuredOffsetUs =
         (static_cast<double>(t2ServerUs - t1LocalUs) + static_cast<double>(t3ServerUs - t4LocalUs)) * 0.5;
+
+    // If a valid low-RTT sample jumps by >250ms (e.g., OS sleep without CLOCK_BOOTTIME or
+    // server clock step), reset history immediately so we don't average stale offsets.
+    if (m_acceptedCount > 0) {
+        const double prevXSec = static_cast<double>(localMidUs - m_originLocalUs) / 1000000.0;
+        const double predictedOffsetUs = m_interceptUs + m_slopeUsPerSec * prevXSec;
+        if (std::abs(measuredOffsetUs - predictedOffsetUs) > kClockJumpResetThresholdUs) {
+            m_rttWindow.clear();
+            m_points.clear();
+            m_originLocalUs = 0;
+            m_interceptUs = 0.0;
+            m_slopeUsPerSec = 0.0;
+            m_acceptedCount = 0;
+            m_rttWindow.append(rtt);
+        }
+    }
 
     if (m_acceptedCount == 0) {
         m_originLocalUs = localMidUs;

@@ -58,6 +58,8 @@ private:
 
     mutable QReadWriteLock m_lock;
     QElapsedTimer m_clock;
+    int64_t m_bootOriginUs = 0;
+    bool m_useBootTime = false;
     QVector<int64_t> m_rttWindow;
     QVector<RegressionPoint> m_points;
     int64_t m_originLocalUs = 0;

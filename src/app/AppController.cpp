@@ -18,6 +18,8 @@
 #include "transport/WebRtcSession.h"
 #include "transport/WebRtcUtils.h"
 
+#include <QCoreApplication>
+#include <QGuiApplication>
 #include <QHostAddress>
 #include <QJsonObject>
 #include <QNetworkConfigurationManager>
@@ -137,6 +139,20 @@ AppController::AppController(QObject *parent)
             this, &AppController::onUntrustedTls);
     connect(m_httpClient.get(), &MaHttpClient::tlsCertificateUntrusted,
             this, &AppController::onUntrustedTls);
+
+    if (auto *guiApp = qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
+        connect(guiApp, &QGuiApplication::applicationStateChanged,
+                this, [this](Qt::ApplicationState state) {
+            if (state == Qt::ApplicationActive) {
+                if (m_wsTransport) {
+                    m_wsTransport->onOnlineStateChanged(true);
+                }
+                if (m_sendspinPlayer) {
+                    m_sendspinPlayer->onAppActivated();
+                }
+            }
+        });
+    }
 }
 
 AppController::~AppController()

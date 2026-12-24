@@ -75,11 +75,17 @@ AudioOutputSink::AudioOutputSink(JitterBuffer *jitter,
     , m_jitter(jitter)
     , m_clock(clock)
     , m_suspendDebounceTimer(this)
+    , m_resumeCheckTimer(this)
 {
     m_suspendDebounceTimer.setSingleShot(true);
     m_suspendDebounceTimer.setInterval(400);
     connect(&m_suspendDebounceTimer, &QTimer::timeout,
             this, &AudioOutputSink::onSuspendDebounceTimeout);
+
+    m_resumeCheckTimer.setSingleShot(true);
+    m_resumeCheckTimer.setInterval(300);
+    connect(&m_resumeCheckTimer, &QTimer::timeout,
+            this, &AudioOutputSink::onResumeCheckTimeout);
 }
 
 AudioOutputSink::~AudioOutputSink()
@@ -117,6 +123,11 @@ int AudioOutputSink::negotiateOutputBits(int sampleRate, int channels, int reque
 bool AudioOutputSink::supports32Bit() const
 {
     return m_supports32Bit.load(std::memory_order_acquire);
+}
+
+bool AudioOutputSink::needsRecovery() const
+{
+    return m_needsRecovery.load(std::memory_order_acquire);
 }
 
 void AudioOutputSink::probeCapabilities()
@@ -176,9 +187,17 @@ void AudioOutputSink::startStream(int sampleRate, int channels, int outputBits, 
         m_jitter->setFormat(fmt.sampleRate(), fmt.channelCount(), fmt.sampleSize() / 8);
     }
 
+    m_streamSampleRate = fmt.sampleRate();
+    m_streamChannels = fmt.channelCount();
+    m_streamOutputBits = fmt.sampleSize();
+    m_streamBufferMs = bufferMs;
+    m_streamConfigured = true;
+    m_needsRecovery.store(false, std::memory_order_release);
+
     m_expectingStop = false;
     m_hasBeenActive = false;
     m_suspendDebounceTimer.stop();
+    m_resumeCheckTimer.stop();
     m_audioOutput.reset(new QAudioOutput(dev, fmt, this));
     // Keep PulseAudio internal buffer modest (<= 120 ms) while JitterBuffer holds the main cushion.
     const int deviceBufferMs = std::max(40, std::min(120, bufferMs / 2));
@@ -196,6 +215,7 @@ void AudioOutputSink::startStream(int sampleRate, int channels, int outputBits, 
     m_audioOutput->start(m_ioDevice.get());
 
     if (m_audioOutput->error() != QAudio::NoError) {
+        m_needsRecovery.store(true, std::memory_order_release);
         emit audioError(tr("Audio output start error (%1)")
                             .arg(static_cast<int>(m_audioOutput->error())));
         return;
@@ -207,8 +227,11 @@ void AudioOutputSink::startStream(int sampleRate, int channels, int outputBits, 
 void AudioOutputSink::stopStream()
 {
     m_expectingStop = true;
+    m_streamConfigured = false;
     m_hasBeenActive = false;
+    m_needsRecovery.store(false, std::memory_order_release);
     m_suspendDebounceTimer.stop();
+    m_resumeCheckTimer.stop();
     if (m_audioOutput) {
         disconnect(m_audioOutput.get(), &QAudioOutput::stateChanged,
                    this, &AudioOutputSink::onAudioStateChanged);
@@ -220,6 +243,35 @@ void AudioOutputSink::stopStream()
         m_ioDevice.reset();
     }
     emit streamStopped();
+}
+
+void AudioOutputSink::ensureActive()
+{
+    if (!m_streamConfigured) {
+        return;
+    }
+    if (!m_audioOutput) {
+        startStream(m_streamSampleRate, m_streamChannels, m_streamOutputBits, m_streamBufferMs);
+        return;
+    }
+    const QAudio::State st = m_audioOutput->state();
+    if (st == QAudio::ActiveState || st == QAudio::IdleState) {
+        m_needsRecovery.store(false, std::memory_order_release);
+        return;
+    }
+    if (st == QAudio::SuspendedState && m_audioOutput->error() == QAudio::NoError) {
+        m_audioOutput->resume();
+        if (m_audioOutput->error() == QAudio::NoError) {
+            if (m_audioOutput->state() == QAudio::ActiveState
+                || m_audioOutput->state() == QAudio::IdleState) {
+                m_needsRecovery.store(false, std::memory_order_release);
+            } else {
+                m_resumeCheckTimer.start();
+            }
+            return;
+        }
+    }
+    startStream(m_streamSampleRate, m_streamChannels, m_streamOutputBits, m_streamBufferMs);
 }
 
 void AudioOutputSink::setVolume(double linearVolume)
@@ -262,6 +314,8 @@ void AudioOutputSink::onAudioStateChanged(QAudio::State state)
     if (state == QAudio::ActiveState) {
         m_hasBeenActive = true;
         m_suspendDebounceTimer.stop();
+        m_resumeCheckTimer.stop();
+        m_needsRecovery.store(false, std::memory_order_release);
         return;
     }
     // Note: Sailfish PulseAudio/ohm can bounce briefly through SuspendedState during
@@ -273,13 +327,15 @@ void AudioOutputSink::onAudioStateChanged(QAudio::State state)
         }
         return;
     }
-    if (state == QAudio::StoppedState
-        && m_hasBeenActive
-        && m_audioOutput
-        && m_audioOutput->error() != QAudio::NoError
-        && m_audioOutput->error() != QAudio::UnderrunError) {
+    if (state == QAudio::StoppedState && m_hasBeenActive) {
         m_suspendDebounceTimer.stop();
-        emit interruptedBySystem();
+        m_resumeCheckTimer.stop();
+        m_needsRecovery.store(true, std::memory_order_release);
+        if (m_audioOutput
+            && m_audioOutput->error() != QAudio::NoError
+            && m_audioOutput->error() != QAudio::UnderrunError) {
+            emit interruptedBySystem();
+        }
     }
 }
 
@@ -289,7 +345,20 @@ void AudioOutputSink::onSuspendDebounceTimeout()
         return;
     }
     if (m_audioOutput->state() == QAudio::SuspendedState) {
+        m_needsRecovery.store(true, std::memory_order_release);
         emit interruptedBySystem();
+    }
+}
+
+void AudioOutputSink::onResumeCheckTimeout()
+{
+    if (!m_streamConfigured || m_expectingStop) {
+        return;
+    }
+    if (!m_audioOutput
+        || (m_audioOutput->state() != QAudio::ActiveState
+            && m_audioOutput->state() != QAudio::IdleState)) {
+        startStream(m_streamSampleRate, m_streamChannels, m_streamOutputBits, m_streamBufferMs);
     }
 }
 

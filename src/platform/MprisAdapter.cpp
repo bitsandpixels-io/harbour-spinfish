@@ -240,6 +240,9 @@ void MprisAdapter::handlePlay()
     if (pid.isEmpty()) {
         return;
     }
+    if (m_sendspin && m_sendspin->enabled() && pid == m_players->localPlayerId()) {
+        m_sendspin->onAppActivated();
+    }
     const QString qid = m_players->resolveQueueIdForPlayer(pid);
     if (!qid.isEmpty()) {
         QPointer<MprisAdapter> guard(this);
@@ -285,6 +288,11 @@ void MprisAdapter::handlePlayPause()
 {
     const QString pid = targetPlayerId();
     if (m_players && !pid.isEmpty()) {
+        if (m_sendspin && m_sendspin->enabled()
+            && pid == m_players->localPlayerId()
+            && m_players->playbackStateForPlayer(pid) != QLatin1String("playing")) {
+            m_sendspin->onAppActivated();
+        }
         m_players->playPause(pid);
     }
 }

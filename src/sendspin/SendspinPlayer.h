@@ -175,6 +175,7 @@ signals:
 
 public slots:
     void onOnlineStateChanged(bool isOnline);
+    void onAppActivated();
 
 private slots:
     void onTransportConnected();
@@ -256,6 +257,9 @@ private:
     QTimer m_reconnectTimer;
     QTimer m_initialStateFallbackTimer;
     int m_clockSamplesSent = 0;
+    qint64 m_lastClockTickUs = 0;
+    qint64 m_lastServerActivityUs = 0;
+    int m_unansweredTimePings = 0;
 };
 
 } // namespace ma
