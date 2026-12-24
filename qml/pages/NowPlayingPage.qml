@@ -5,7 +5,26 @@ import "../components"
 Page {
     id: page
     readonly property bool suppressMiniPlayer: true
+    property string displayedArtworkKey: ""
     allowedOrientations: Orientation.All
+
+    function syncVisibleArtwork() {
+        if (Qt.application.active && page.status !== PageStatus.Inactive) {
+            displayedArtworkKey = appController.playerModel.activeArtworkKey
+        }
+    }
+
+    onStatusChanged: syncVisibleArtwork()
+    Component.onCompleted: syncVisibleArtwork()
+
+    Connections {
+        target: Qt.application
+        onActiveChanged: page.syncVisibleArtwork()
+    }
+    Connections {
+        target: appController.playerModel
+        onActiveMediaChanged: page.syncVisibleArtwork()
+    }
 
     SilicaFlickable {
         anchors.fill: parent
@@ -65,8 +84,8 @@ Page {
                         Image {
                             id: artImage
                             anchors.fill: parent
-                            source: appController.playerModel.activeArtworkKey.length > 0
-                                    ? appController.artworkImageSource(appController.playerModel.activeArtworkKey)
+                            source: page.displayedArtworkKey.length > 0
+                                    ? appController.artworkImageSource(page.displayedArtworkKey)
                                     : ""
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true

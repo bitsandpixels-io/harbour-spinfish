@@ -4,11 +4,27 @@ import Sailfish.Silica 1.0
 CoverBackground {
     id: cover
 
+    property string displayedArtworkKey: ""
+
+    function syncVisibleArtwork() {
+        if (cover.status === Cover.Active || cover.status === Cover.Activating) {
+            displayedArtworkKey = appController.playerModel.activeArtworkKey
+        }
+    }
+
+    onStatusChanged: syncVisibleArtwork()
+    Component.onCompleted: syncVisibleArtwork()
+
+    Connections {
+        target: appController.playerModel
+        onActiveMediaChanged: cover.syncVisibleArtwork()
+    }
+
     Image {
         id: bgArt
         anchors.fill: parent
-        source: appController.playerModel.activeArtworkKey.length > 0
-                ? appController.artworkImageSource(appController.playerModel.activeArtworkKey)
+        source: cover.displayedArtworkKey.length > 0
+                ? appController.artworkImageSource(cover.displayedArtworkKey)
                 : ""
         fillMode: Image.PreserveAspectCrop
         opacity: 0.28

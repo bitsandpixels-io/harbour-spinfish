@@ -100,9 +100,11 @@ bool isPrivateOrLocalHost(const QString &host)
 MdnsDiscovery::MdnsDiscovery(QObject *parent)
     : QObject(parent)
 {
+    m_queryTimer.setTimerType(Qt::CoarseTimer);
     m_queryTimer.setInterval(1200);
     connect(&m_queryTimer, &QTimer::timeout, this, &MdnsDiscovery::onQueryTimer);
 
+    m_stopTimer.setTimerType(Qt::CoarseTimer);
     m_stopTimer.setSingleShot(true);
     m_stopTimer.setInterval(6000);
     connect(&m_stopTimer, &QTimer::timeout, this, &MdnsDiscovery::onStopTimer);
@@ -137,32 +139,33 @@ void MdnsDiscovery::startDiscovery()
 
     m_unicastFallback = false;
     m_queryTick = 0;
+    m_multicastInterfaces.clear();
+    const QList<QNetworkInterface> ifaces = QNetworkInterface::allInterfaces();
+    for (const QNetworkInterface &iface : ifaces) {
+        const QNetworkInterface::InterfaceFlags flags = iface.flags();
+        if (!flags.testFlag(QNetworkInterface::IsUp)
+            || !flags.testFlag(QNetworkInterface::IsRunning)
+            || flags.testFlag(QNetworkInterface::IsLoopBack)
+            || !flags.testFlag(QNetworkInterface::CanMulticast)) {
+            continue;
+        }
+        const QList<QNetworkAddressEntry> entries = iface.addressEntries();
+        for (const QNetworkAddressEntry &entry : entries) {
+            if (entry.ip().protocol() == QAbstractSocket::IPv4Protocol) {
+                m_multicastInterfaces.append(iface);
+                break;
+            }
+        }
+    }
+
     // Prefer binding UDP 5353 with ShareAddress so we play nicely with avahi-daemon;
     // if Sailjail or port contention blocks 5353, fall back to an ephemeral port + QU bit.
     bool bound = m_socket->bind(QHostAddress::AnyIPv4,
                                 kMdnsPort,
                                 QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint);
     if (bound) {
-        const QList<QNetworkInterface> ifaces = QNetworkInterface::allInterfaces();
-        for (const QNetworkInterface &iface : ifaces) {
-            const QNetworkInterface::InterfaceFlags flags = iface.flags();
-            if (!flags.testFlag(QNetworkInterface::IsUp)
-                || !flags.testFlag(QNetworkInterface::IsRunning)
-                || flags.testFlag(QNetworkInterface::IsLoopBack)
-                || !flags.testFlag(QNetworkInterface::CanMulticast)) {
-                continue;
-            }
-            bool hasIpv4 = false;
-            const QList<QNetworkAddressEntry> entries = iface.addressEntries();
-            for (const QNetworkAddressEntry &entry : entries) {
-                if (entry.ip().protocol() == QAbstractSocket::IPv4Protocol) {
-                    hasIpv4 = true;
-                    break;
-                }
-            }
-            if (hasIpv4) {
-                m_socket->joinMulticastGroup(kMdnsMulticastAddr, iface);
-            }
+        for (const QNetworkInterface &iface : m_multicastInterfaces) {
+            m_socket->joinMulticastGroup(kMdnsMulticastAddr, iface);
         }
     } else {
         m_unicastFallback = true;
@@ -186,6 +189,7 @@ void MdnsDiscovery::stopDiscovery()
 {
     m_queryTimer.stop();
     m_stopTimer.stop();
+    m_multicastInterfaces.clear();
     if (m_socket) {
         m_socket->close();
         m_socket.reset();
@@ -230,33 +234,12 @@ void MdnsDiscovery::sendDatagramToAllInterfaces(const QByteArray &pkt)
     if (!m_socket || pkt.isEmpty()) {
         return;
     }
-    bool sentOnInterface = false;
-    const QList<QNetworkInterface> ifaces = QNetworkInterface::allInterfaces();
-    for (const QNetworkInterface &iface : ifaces) {
-        const QNetworkInterface::InterfaceFlags flags = iface.flags();
-        if (!flags.testFlag(QNetworkInterface::IsUp)
-            || !flags.testFlag(QNetworkInterface::IsRunning)
-            || flags.testFlag(QNetworkInterface::IsLoopBack)
-            || !flags.testFlag(QNetworkInterface::CanMulticast)) {
-            continue;
-        }
-        bool hasIpv4 = false;
-        const QList<QNetworkAddressEntry> entries = iface.addressEntries();
-        for (const QNetworkAddressEntry &entry : entries) {
-            if (entry.ip().protocol() == QAbstractSocket::IPv4Protocol) {
-                hasIpv4 = true;
-                break;
-            }
-        }
-        if (!hasIpv4) {
-            continue;
-        }
-        m_socket->setMulticastInterface(iface);
+    if (m_multicastInterfaces.isEmpty()) {
         m_socket->writeDatagram(pkt, kMdnsMulticastAddr, kMdnsPort);
-        sentOnInterface = true;
+        return;
     }
-
-    if (!sentOnInterface) {
+    for (const QNetworkInterface &iface : m_multicastInterfaces) {
+        m_socket->setMulticastInterface(iface);
         m_socket->writeDatagram(pkt, kMdnsMulticastAddr, kMdnsPort);
     }
 }

@@ -509,6 +509,124 @@ private slots:
         QCOMPARE(player.buildSendspinUrl().toString(),
                  QStringLiteral("ws://192.168.1.50:8927/sendspin"));
     }
+
+    void queueModelDefersBackgroundRpcAndDiffsCurrentIndex()
+    {
+        MockMaTransport transport;
+        ma::MaClient client(&transport);
+        ma::PlayerListModel players(&client);
+        ma::QueueListModel queueModel(&client, &players);
+
+        client.connectAndAuthenticate(QUrl(QStringLiteral("http://localhost:8095")),
+                                      QStringLiteral("tok"));
+
+        emit transport.textMessageReceived(QString::fromUtf8(QJsonDocument(
+            QJsonObject{{QStringLiteral("event"), QStringLiteral("player_added")},
+                        {QStringLiteral("data"), QJsonObject{
+                            {QStringLiteral("player_id"), QStringLiteral("p1")},
+                            {QStringLiteral("display_name"), QStringLiteral("Speaker")},
+                            {QStringLiteral("available"), true},
+                            {QStringLiteral("active_source"), QStringLiteral("p1")}
+                        }}}).toJson(QJsonDocument::Compact)));
+
+        auto countQueueItemCommands = [&]() {
+            int n = 0;
+            for (const QJsonObject &cmd : transport.sentCommands) {
+                if (cmd.value(QStringLiteral("command")).toString() == QLatin1String("player_queues/items")) {
+                    ++n;
+                }
+            }
+            return n;
+        };
+
+        // While QueuePage is inactive (default), queue events must not trigger background RPC fetches.
+        emit transport.textMessageReceived(QString::fromUtf8(QJsonDocument(
+            QJsonObject{{QStringLiteral("event"), QStringLiteral("queue_added")},
+                        {QStringLiteral("data"), QJsonObject{
+                            {QStringLiteral("queue_id"), QStringLiteral("p1")},
+                            {QStringLiteral("state"), QStringLiteral("playing")},
+                            {QStringLiteral("items"), 3},
+                            {QStringLiteral("current_index"), 0}
+                        }}}).toJson(QJsonDocument::Compact)));
+        emit transport.textMessageReceived(QString::fromUtf8(QJsonDocument(
+            QJsonObject{{QStringLiteral("event"), QStringLiteral("queue_items_updated")},
+                        {QStringLiteral("data"), QJsonObject{
+                            {QStringLiteral("queue_id"), QStringLiteral("p1")}
+                        }}}).toJson(QJsonDocument::Compact)));
+        QCOMPARE(countQueueItemCommands(), 0);
+
+        // Activating QueuePage triggers the deferred reload immediately.
+        queueModel.setPageActive(true);
+        QCOMPARE(countQueueItemCommands(), 1);
+        const QString msgId = transport.lastCommand().value(QStringLiteral("message_id")).toString();
+        transport.respond(msgId, QJsonArray{
+            QJsonObject{{QStringLiteral("queue_item_id"), QStringLiteral("1")}, {QStringLiteral("name"), QStringLiteral("A")}},
+            QJsonObject{{QStringLiteral("queue_item_id"), QStringLiteral("2")}, {QStringLiteral("name"), QStringLiteral("B")}},
+            QJsonObject{{QStringLiteral("queue_item_id"), QStringLiteral("3")}, {QStringLiteral("name"), QStringLiteral("C")}}
+        });
+        QCOMPARE(queueModel.rowCount(), 3);
+
+        // Pausing without changing current_index must not dirty any queue rows.
+        QSignalSpy dataSpy(&queueModel, &QAbstractItemModel::dataChanged);
+        emit transport.textMessageReceived(QString::fromUtf8(QJsonDocument(
+            QJsonObject{{QStringLiteral("event"), QStringLiteral("queue_updated")},
+                        {QStringLiteral("data"), QJsonObject{
+                            {QStringLiteral("queue_id"), QStringLiteral("p1")},
+                            {QStringLiteral("state"), QStringLiteral("paused")},
+                            {QStringLiteral("items"), 3},
+                            {QStringLiteral("current_index"), 0}
+                        }}}).toJson(QJsonDocument::Compact)));
+        QCOMPARE(dataSpy.count(), 0);
+
+        // Advancing current_index from 0 -> 2 only updates rows 0 and 2 (2 targeted signals, not full range).
+        emit transport.textMessageReceived(QString::fromUtf8(QJsonDocument(
+            QJsonObject{{QStringLiteral("event"), QStringLiteral("queue_updated")},
+                        {QStringLiteral("data"), QJsonObject{
+                            {QStringLiteral("queue_id"), QStringLiteral("p1")},
+                            {QStringLiteral("state"), QStringLiteral("playing")},
+                            {QStringLiteral("items"), 3},
+                            {QStringLiteral("current_index"), 2}
+                        }}}).toJson(QJsonDocument::Compact)));
+        QCOMPARE(dataSpy.count(), 2);
+    }
+
+    void playerModelSuspendsProgressTimerWhenUiInactive()
+    {
+        MockMaTransport transport;
+        ma::MaClient client(&transport);
+        ma::PlayerListModel players(&client);
+        client.connectAndAuthenticate(QUrl(QStringLiteral("http://localhost:8095")),
+                                      QStringLiteral("tok"));
+
+        players.setUiActive(false);
+        emit transport.textMessageReceived(QString::fromUtf8(QJsonDocument(
+            QJsonObject{{QStringLiteral("event"), QStringLiteral("player_added")},
+                        {QStringLiteral("data"), QJsonObject{
+                            {QStringLiteral("player_id"), QStringLiteral("p1")},
+                            {QStringLiteral("display_name"), QStringLiteral("Phone")},
+                            {QStringLiteral("available"), true},
+                            {QStringLiteral("playback_state"), QStringLiteral("playing")},
+                            {QStringLiteral("elapsed_time"), 10.0}
+                        }}}).toJson(QJsonDocument::Compact)));
+        emit transport.textMessageReceived(QString::fromUtf8(QJsonDocument(
+            QJsonObject{{QStringLiteral("event"), QStringLiteral("queue_added")},
+                        {QStringLiteral("data"), QJsonObject{
+                            {QStringLiteral("queue_id"), QStringLiteral("p1")},
+                            {QStringLiteral("state"), QStringLiteral("playing")},
+                            {QStringLiteral("elapsed_time"), 10.0},
+                            {QStringLiteral("items"), 1}
+                        }}}).toJson(QJsonDocument::Compact)));
+
+        QSignalSpy progressSpy(&players, &ma::PlayerListModel::activeProgressChanged);
+        QTest::qWait(1250);
+        // Zero timer wakeups while UI is inactive/screen-off!
+        QCOMPARE(progressSpy.count(), 0);
+        // Mathematical elapsed time still advances accurately on demand.
+        QVERIFY(players.activeElapsedTime() >= 11.0);
+
+        players.setUiActive(true);
+        QCOMPARE(progressSpy.count(), 1);
+    }
 };
 
 QTEST_MAIN(ModelsTest)

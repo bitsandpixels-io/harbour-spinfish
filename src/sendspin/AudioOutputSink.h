@@ -73,6 +73,9 @@ public slots:
     /** @brief Cleanly stops QAudioOutput without tripping the ohm interruption signal. */
     void stopStream();
 
+    /** @brief Releases QAudioOutput while paused so PulseAudio can suspend hardware sinks. */
+    void quiesceForPause();
+
     /** @brief Resumes or recreates QAudioOutput if suspended/stopped by system audio policy. */
     void ensureActive();
     void setVolume(double linearVolume);

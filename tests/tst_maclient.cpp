@@ -358,6 +358,91 @@ private slots:
         QCOMPARE(provider.cacheUsageBytes(), qint64(0));
     }
 
+    void imageProviderDeduplicatesConcurrentInFlightFetches()
+    {
+        class AsyncImageFetcher : public ma::IMaImageFetcher
+        {
+        public:
+            void fetchImage(const QUrl &,
+                            const QString &,
+                            const QUrl &,
+                            ImageCallback callback) override
+            {
+                ++fetchCount;
+                pendingCallbacks.append(std::move(callback));
+            }
+            int fetchCount = 0;
+            QList<ImageCallback> pendingCallbacks;
+        };
+
+        AsyncImageFetcher fetcher;
+        ma::MaImageProvider provider(&fetcher);
+        provider.clearCache();
+        provider.setServerConfig(QUrl(QStringLiteral("http://192.168.1.20:8095")),
+                                 QStringLiteral("tok-123"));
+
+        const QString encodedSpec = QString::fromUtf8(
+            QUrl::toPercentEncoding(QStringLiteral("/imageproxy?path=concurrent")));
+        QQuickImageResponse *resp1 = provider.requestImageResponse(encodedSpec, QSize(128, 128));
+        QQuickImageResponse *resp2 = provider.requestImageResponse(encodedSpec, QSize(128, 128));
+        QString prefetchedUrl;
+        provider.prefetchArtwork(QStringLiteral("/imageproxy?path=concurrent&size=128"),
+                                 [&](const QString &url) { prefetchedUrl = url; });
+
+        // All 3 concurrent requests for the same canonical URL must coalesce into 1 network fetch.
+        QCOMPARE(fetcher.fetchCount, 1);
+        QCOMPARE(fetcher.pendingCallbacks.size(), 1);
+
+        QSignalSpy spy1(resp1, &QQuickImageResponse::finished);
+        QSignalSpy spy2(resp2, &QQuickImageResponse::finished);
+        fetcher.pendingCallbacks.first()(makeTestPng(), QString());
+
+        if (spy1.isEmpty()) QVERIFY(spy1.wait(2000));
+        if (spy2.isEmpty()) QVERIFY(spy2.wait(2000));
+        QTRY_VERIFY_WITH_TIMEOUT(prefetchedUrl.startsWith(QStringLiteral("file://")), 2000);
+        QVERIFY(resp1->errorString().isEmpty());
+        QVERIFY(resp2->errorString().isEmpty());
+        resp1->deleteLater();
+        resp2->deleteLater();
+        provider.clearCache();
+    }
+
+    void rpcSingleShotDeadlineExpirations()
+    {
+        MockTransport transport;
+        ma::MaClient client(&transport);
+        transport.simulateConnected();
+        const QJsonObject authReq = QJsonDocument::fromJson(transport.sentMessages.at(0).toUtf8()).object();
+        transport.simulateMessage(QJsonObject{
+            {QStringLiteral("message_id"), authReq.value(QStringLiteral("message_id"))},
+            {QStringLiteral("result"), QJsonObject{{QStringLiteral("authenticated"), true}}}
+        });
+        const QJsonObject infoReq = QJsonDocument::fromJson(transport.sentMessages.at(1).toUtf8()).object();
+        transport.simulateMessage(QJsonObject{
+            {QStringLiteral("message_id"), infoReq.value(QStringLiteral("message_id"))},
+            {QStringLiteral("result"), QJsonObject{{QStringLiteral("schema_version"), 28}}}
+        });
+
+        QString errFast;
+        QString resSlow;
+        client.sendCommand(QStringLiteral("fast/cmd"), QJsonObject(),
+                           [&](const QJsonValue &, const QString &e) { errFast = e; },
+                           1000);
+        const QString slowId = client.sendCommand(
+            QStringLiteral("slow/cmd"), QJsonObject(),
+            [&](const QJsonValue &r, const QString &) { resSlow = r.toString(); },
+            4000);
+
+        QTRY_VERIFY_WITH_TIMEOUT(!errFast.isEmpty(), 2000);
+        QVERIFY(resSlow.isEmpty());
+
+        transport.simulateMessage(QJsonObject{
+            {QStringLiteral("message_id"), slowId},
+            {QStringLiteral("result"), QStringLiteral("slow-ok")}
+        });
+        QCOMPARE(resSlow, QStringLiteral("slow-ok"));
+    }
+
     void mdnsParsesCompressedDnsSdPacket()
     {
         QByteArray pkt;

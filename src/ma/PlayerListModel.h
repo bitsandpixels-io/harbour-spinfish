@@ -129,6 +129,9 @@ public:
     Q_INVOKABLE QVariantMap playerDetails(const QString &playerId) const;
     Q_INVOKABLE QVariantList availableGroupCandidates(const QString &targetPlayerId) const;
 
+    /** @brief Suspends the 1 Hz UI progress timer when the application window is hidden/screen-off. */
+    void setUiActive(bool active);
+
     /** @brief Fetches players/all and player_queues/all and reconciles active selection. */
     Q_INVOKABLE void refresh();
 
@@ -182,6 +185,7 @@ private slots:
     void onElapsedTick();
 
 private:
+    qint64 nowMonoMs() const;
     int findPlayerIndex(const QString &playerId) const;
     const PlayerInfo *findPlayer(const QString &playerId) const;
     const QueueInfo *queueForPlayer(const QString &playerId) const;
@@ -202,6 +206,7 @@ private:
     QString m_lastEmittedQueueId;
     bool m_startupLocalPending = true;
     bool m_userSelectedPlayer = false;
+    bool m_uiActive = true;
 
     struct ElapsedEntry {
         double baseSec = 0.0;
@@ -210,6 +215,8 @@ private:
     };
     QHash<QString, ElapsedEntry> m_elapsedByKey;
     QElapsedTimer m_elapsedClock;
+    qint64 m_bootOriginMs = 0;
+    bool m_useBootTime = false;
     QTimer m_tickTimer;
     quint64 m_refreshGeneration = 0;
 

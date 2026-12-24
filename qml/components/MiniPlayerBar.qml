@@ -26,8 +26,29 @@ DockedPanel {
         }
     }
 
+    property string displayedArtworkKey: ""
+
+    function syncVisibleArtwork() {
+        if (panel.open && Qt.application.active) {
+            displayedArtworkKey = appController.playerModel.activeArtworkKey
+        }
+    }
+
+    onOpenChanged: syncVisibleArtwork()
     onParentChanged: _raiseAbovePageStack()
-    Component.onCompleted: _raiseAbovePageStack()
+    Component.onCompleted: {
+        _raiseAbovePageStack()
+        syncVisibleArtwork()
+    }
+
+    Connections {
+        target: Qt.application
+        onActiveChanged: panel.syncVisibleArtwork()
+    }
+    Connections {
+        target: appController.playerModel
+        onActiveMediaChanged: panel.syncVisibleArtwork()
+    }
 
     Rectangle {
         anchors.fill: parent
@@ -84,8 +105,8 @@ DockedPanel {
                 Image {
                     id: artImg
                     anchors.fill: parent
-                    source: appController.playerModel.activeArtworkKey.length > 0
-                            ? appController.artworkImageSource(appController.playerModel.activeArtworkKey)
+                    source: panel.displayedArtworkKey.length > 0
+                            ? appController.artworkImageSource(panel.displayedArtworkKey)
                             : ""
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true

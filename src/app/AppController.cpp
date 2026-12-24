@@ -121,7 +121,11 @@ AppController::AppController(QObject *parent)
         }
     });
     connect(m_bluetoothMonitor.get(), &BluetoothMonitor::autoPauseRequested,
-            m_mprisAdapter.get(), &MprisAdapter::handlePause);
+            this, [this]() {
+        if (m_mprisAdapter && m_mprisAdapter->playbackStatus() == MprisAdapter::Playing) {
+            m_mprisAdapter->handlePause();
+        }
+    });
     connect(m_maClient.get(), &MaClient::stateChanged,
             this, &AppController::onClientStateChanged);
     connect(m_maClient.get(), &MaClient::serverInfoChanged,
@@ -143,12 +147,19 @@ AppController::AppController(QObject *parent)
     if (auto *guiApp = qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
         connect(guiApp, &QGuiApplication::applicationStateChanged,
                 this, [this](Qt::ApplicationState state) {
-            if (state == Qt::ApplicationActive) {
+            const bool active = (state == Qt::ApplicationActive);
+            if (m_playerModel) {
+                m_playerModel->setUiActive(active);
+            }
+            if (m_sendspinPlayer) {
+                m_sendspinPlayer->setAppActive(active);
+            }
+            if (active) {
                 if (m_wsTransport) {
-                    m_wsTransport->onOnlineStateChanged(true);
+                    m_wsTransport->onAppActivated();
                 }
-                if (m_sendspinPlayer) {
-                    m_sendspinPlayer->onAppActivated();
+                if (m_webrtcSession) {
+                    m_webrtcSession->onAppActivated();
                 }
             }
         });

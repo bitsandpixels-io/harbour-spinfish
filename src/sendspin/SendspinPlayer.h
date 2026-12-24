@@ -59,6 +59,7 @@ private:
     const ClockSyncFilter *m_clock = nullptr;
     std::atomic<int> *m_inFlightFrames = nullptr;
     AudioDecoder m_decoder;
+    QByteArray m_pcmScratch;
 };
 
 /**
@@ -176,6 +177,7 @@ signals:
 public slots:
     void onOnlineStateChanged(bool isOnline);
     void onAppActivated();
+    void setAppActive(bool active);
 
 private slots:
     void onTransportConnected();
@@ -184,7 +186,7 @@ private slots:
     void onTransportBinary(const QByteArray &data);
     void onTransportError(const QString &error);
     void onClockTimer();
-    void onStateTimer();
+    void onPauseQuiesceTimeout();
     void onSystemAudioInterrupted();
     void onSystemVolumeAvailableChanged();
     void onSystemVolumeChanged(int percent);
@@ -200,6 +202,9 @@ private:
     void sendClientTime();
     void sendClientState();
     void maybeSendInitialClientState();
+    void updateClockTimerCadence();
+    void scheduleReconnect();
+    void resetReconnectBackoff();
     int detectAudioHeaderBytes(const QByteArray &frame) const;
     void applyVolumeToOutput(int volumePercent, bool updateSystem);
     void handleStreamStart(const QJsonObject &payload);
@@ -253,13 +258,17 @@ private:
     std::atomic<qint64> m_totalPlayoutDelayUs{250000};
 
     QTimer m_clockTimer;
-    QTimer m_stateTimer;
     QTimer m_reconnectTimer;
     QTimer m_initialStateFallbackTimer;
+    QTimer m_pauseQuiesceTimer;
     int m_clockSamplesSent = 0;
+    int m_reconnectBackoffMs = 1500;
     qint64 m_lastClockTickUs = 0;
     qint64 m_lastServerActivityUs = 0;
     int m_unansweredTimePings = 0;
+    bool m_appActive = true;
+    bool m_isOnline = true;
+    bool m_pendingVolumeSync = false;
 };
 
 } // namespace ma

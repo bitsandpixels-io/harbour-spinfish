@@ -80,6 +80,7 @@ private slots:
     void bluetoothOffsetAndDisconnectAutoPause()
     {
         ma::SettingsStore settings;
+        settings.setSendspinEnabled(true);
         settings.setBtSyncOffsetMs(220);
         settings.setAutoPauseOnBtDisconnect(true);
 
@@ -103,6 +104,20 @@ private slots:
         // Subsequent updateDeviceState(false) for the same disconnect must not emit a second autoPause.
         bt.updateDeviceState(false, QString(), QString(), false);
         QCOMPARE(pauseSpy.count(), 1);
+
+        // Changing only audioPlaying/iconName must not re-emit btSyncOffsetChanged.
+        bt.updateDeviceState(true, QStringLiteral("AA:BB:CC:DD:EE:FF"),
+                             QStringLiteral("audio-headphones"), false);
+        QSignalSpy btSyncSpy(&sendspin, &ma::SendspinPlayer::btSyncOffsetChanged);
+        bt.updateDeviceState(true, QStringLiteral("AA:BB:CC:DD:EE:FF"),
+                             QStringLiteral("audio-headset"), true);
+        QCOMPARE(btSyncSpy.count(), 0);
+
+        // When local Sendspin playback is disabled (remote speaker mode), BT disconnect must not auto-pause.
+        sendspin.setEnabled(false);
+        bt.handleAudioStreamDisconnected();
+        QCOMPARE(pauseSpy.count(), 1);
+        settings.setSendspinEnabled(true);
     }
 
     void sendspinDisconnectPreventsReconnectAndValidatesStreamStart()
@@ -382,6 +397,68 @@ private slots:
 
         player.onAppActivated();
         QTRY_VERIFY_WITH_TIMEOUT(player.connected() && serverSock != nullptr, 3000);
+
+        player.disconnectSession();
+        server.close();
+    }
+
+    void sendspinQuiescesTimersWhenIdleInBackground()
+    {
+        QWebSocketServer server(QStringLiteral("mock-sendspin-idle"), QWebSocketServer::NonSecureMode);
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+        QWebSocket *serverSock = nullptr;
+        int clientTimeCount = 0;
+        int clientStateCount = 0;
+        QObject::connect(&server, &QWebSocketServer::newConnection, this, [&]() {
+            serverSock = server.nextPendingConnection();
+            QObject::connect(serverSock, &QWebSocket::textMessageReceived, this, [&](const QString &txt) {
+                const QJsonObject obj = QJsonDocument::fromJson(txt.toUtf8()).object();
+                const QString type = obj.value(QStringLiteral("type")).toString();
+                if (type == QLatin1String("auth")) {
+                    serverSock->sendTextMessage(QStringLiteral(R"({"type":"auth_ok"})"));
+                } else if (type == QLatin1String("client/hello")) {
+                    serverSock->sendTextMessage(QStringLiteral(R"({"type":"server/hello","payload":{"version":1}})"));
+                } else if (type == QLatin1String("client/time")) {
+                    ++clientTimeCount;
+                    const qint64 t1 = obj.value(QStringLiteral("payload")).toObject()
+                                          .value(QStringLiteral("client_transmitted")).toVariant().toLongLong();
+                    QJsonObject resp{
+                        {QStringLiteral("type"), QStringLiteral("server/time")},
+                        {QStringLiteral("payload"), QJsonObject{
+                            {QStringLiteral("client_transmitted"), t1},
+                            {QStringLiteral("server_received"), 1000000LL + t1},
+                            {QStringLiteral("server_transmitted"), 1000100LL + t1}
+                        }}
+                    };
+                    serverSock->sendTextMessage(QString::fromUtf8(QJsonDocument(resp).toJson(QJsonDocument::Compact)));
+                } else if (type == QLatin1String("client/state")) {
+                    ++clientStateCount;
+                }
+            });
+        });
+
+        ma::SettingsStore settings;
+        settings.setSendspinEnabled(true);
+        settings.setSendspinMode(QStringLiteral("proxy"));
+        ma::SendspinPlayer player(&settings);
+        player.setAppActive(false);
+        player.setServerEndpoint(QUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort())),
+                                 QStringLiteral("test-token"));
+
+        // Wait for initial 8-sample fast burst (~2.0s) to finish and enter background-idle quiescence.
+        QTRY_VERIFY_WITH_TIMEOUT(player.connected() && clientTimeCount >= 9 && clientStateCount >= 1, 4000);
+        const int settledTimeCount = clientTimeCount;
+        const int settledStateCount = clientStateCount;
+
+        // Over the next 2.5s while idle in background, zero client/time or client/state wakeups may occur.
+        QTest::qWait(2500);
+        QCOMPARE(clientTimeCount, settledTimeCount);
+        QCOMPARE(clientStateCount, settledStateCount);
+
+        // Returning to foreground immediately triggers a fresh clock sync probe.
+        player.setAppActive(true);
+        QTRY_VERIFY_WITH_TIMEOUT(clientTimeCount > settledTimeCount, 1000);
 
         player.disconnectSession();
         server.close();

@@ -7,6 +7,7 @@
 
 #include <QJsonObject>
 #include <QPointer>
+#include <QTimer>
 
 namespace ma {
 
@@ -26,8 +27,6 @@ MprisAdapter::MprisAdapter(PlayerListModel *players,
                 this, &MprisAdapter::onTargetStateUpdated);
         connect(m_players, &PlayerListModel::activeMediaChanged,
                 this, &MprisAdapter::onTargetStateUpdated);
-        connect(m_players, &PlayerListModel::activeProgressChanged,
-                this, &MprisAdapter::positionChanged);
     }
     if (m_sendspin) {
         connect(m_sendspin, &SendspinPlayer::enabledChanged,
@@ -493,6 +492,9 @@ void MprisAdapter::refreshArtUrl()
         }
         return;
     }
+    if (key == m_lastArtKey && !m_cachedArtUrl.isEmpty()) {
+        return;
+    }
     m_lastArtKey = key;
     if (!m_imageProvider) {
         return;
@@ -508,13 +510,18 @@ void MprisAdapter::refreshArtUrl()
 
     QPointer<MprisAdapter> guard(this);
     m_imageProvider->prefetchArtwork(key, [guard, key](const QString &fileUrl) {
-        if (!guard || guard->m_lastArtKey != key || fileUrl.isEmpty()) {
+        if (!guard || fileUrl.isEmpty()) {
             return;
         }
-        if (guard->m_cachedArtUrl != fileUrl) {
-            guard->m_cachedArtUrl = fileUrl;
-            emit guard->metaDataChanged();
-        }
+        QTimer::singleShot(0, guard.data(), [guard, key, fileUrl]() {
+            if (!guard || guard->m_lastArtKey != key) {
+                return;
+            }
+            if (guard->m_cachedArtUrl != fileUrl) {
+                guard->m_cachedArtUrl = fileUrl;
+                emit guard->metaDataChanged();
+            }
+        });
     });
 }
 

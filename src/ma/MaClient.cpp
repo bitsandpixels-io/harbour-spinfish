@@ -4,6 +4,8 @@
 #include <QJsonParseError>
 #include <QVariant>
 
+#include <limits>
+
 namespace ma {
 
 MaClient::MaClient(IMaTransport *transport, QObject *parent)
@@ -11,7 +13,8 @@ MaClient::MaClient(IMaTransport *transport, QObject *parent)
     , m_transport(transport)
 {
     m_clock.start();
-    m_timeoutTimer.setInterval(1000);
+    m_timeoutTimer.setTimerType(Qt::CoarseTimer);
+    m_timeoutTimer.setSingleShot(true);
     connect(&m_timeoutTimer, &QTimer::timeout, this, &MaClient::onTimeoutSweep);
 
     if (m_transport) {
@@ -219,16 +222,11 @@ QString MaClient::sendCommand(const QString &command,
         call.hasContext = true;
         call.destroyConn = connect(context, &QObject::destroyed, this, [this, messageId]() {
             m_pendingCalls.remove(messageId);
-            if (m_pendingCalls.isEmpty()) {
-                m_timeoutTimer.stop();
-            }
+            rearmTimeoutTimer();
         });
     }
     m_pendingCalls.insert(messageId, std::move(call));
-
-    if (!m_timeoutTimer.isActive()) {
-        m_timeoutTimer.start();
-    }
+    rearmTimeoutTimer();
 
     const QString json = QString::fromUtf8(QJsonDocument(msg).toJson(QJsonDocument::Compact));
     m_transport->sendTextMessage(json);
@@ -442,6 +440,7 @@ void MaClient::onTextMessageReceived(const QString &message)
         }
         if (m_pendingCalls.isEmpty()) {
             m_timeoutTimer.stop();
+            m_armedDeadlineMs = 0;
         }
         if (call.hasContext && call.context.isNull()) {
             return;
@@ -506,6 +505,7 @@ void MaClient::handleEventMessage(const QJsonObject &msg)
 
 void MaClient::onTimeoutSweep()
 {
+    m_armedDeadlineMs = 0;
     const qint64 now = m_clock.elapsed();
     QStringList expiredIds;
     for (auto it = m_pendingCalls.cbegin(); it != m_pendingCalls.cend(); ++it) {
@@ -526,19 +526,42 @@ void MaClient::onTimeoutSweep()
                           tr("Request '%1' timed out").arg(call.command));
         }
     }
+    rearmTimeoutTimer();
+}
+
+void MaClient::rearmTimeoutTimer()
+{
     if (m_pendingCalls.isEmpty()) {
         m_timeoutTimer.stop();
+        m_armedDeadlineMs = 0;
+        return;
     }
+    qint64 earliest = std::numeric_limits<qint64>::max();
+    for (auto it = m_pendingCalls.cbegin(); it != m_pendingCalls.cend(); ++it) {
+        if (it->deadlineMs < earliest) {
+            earliest = it->deadlineMs;
+        }
+    }
+    if (m_timeoutTimer.isActive() && m_armedDeadlineMs > 0 && m_armedDeadlineMs <= earliest) {
+        return;
+    }
+    const qint64 now = m_clock.elapsed();
+    const qint64 delayMs = qBound<qint64>(1, earliest - now, std::numeric_limits<int>::max());
+    m_armedDeadlineMs = earliest;
+    m_timeoutTimer.start(static_cast<int>(delayMs));
 }
 
 void MaClient::failAllPending(const QString &reason)
 {
     if (m_pendingCalls.isEmpty()) {
+        m_timeoutTimer.stop();
+        m_armedDeadlineMs = 0;
         return;
     }
     const QHash<QString, PendingCall> pending = m_pendingCalls;
     m_pendingCalls.clear();
     m_timeoutTimer.stop();
+    m_armedDeadlineMs = 0;
     for (auto it = pending.cbegin(); it != pending.cend(); ++it) {
         if (it->destroyConn) {
             QObject::disconnect(it->destroyConn);

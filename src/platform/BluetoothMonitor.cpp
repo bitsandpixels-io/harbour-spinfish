@@ -54,6 +54,7 @@ void BluetoothMonitor::updateDeviceState(bool available,
                                          bool audioPlaying)
 {
     const bool wasAvailable = m_available;
+    const QString prevAddress = m_address;
     if (m_available == available
         && m_address == address
         && m_iconName == iconName
@@ -70,7 +71,9 @@ void BluetoothMonitor::updateDeviceState(bool available,
     }
     emit stateChanged();
 
-    applyOffsetToPlayer();
+    if (m_available != wasAvailable || m_address != prevAddress) {
+        applyOffsetToPlayer();
+    }
 
     if (wasAvailable && !m_available) {
         handleAudioStreamDisconnected();
@@ -89,7 +92,7 @@ void BluetoothMonitor::handleAudioStreamDisconnected()
         return;
     }
     m_disconnectHandled = true;
-    if (autoPauseOnDisconnect()) {
+    if (autoPauseOnDisconnect() && (!m_sendspin || m_sendspin->enabled())) {
         emit autoPauseRequested();
     }
 }

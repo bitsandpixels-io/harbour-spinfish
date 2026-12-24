@@ -2,6 +2,7 @@
 
 #include "transport/IMaImageFetcher.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -24,9 +25,15 @@ namespace ma {
 
 namespace {
 
-void touchFileMtime(const QString &path)
+constexpr qint64 kLruTouchIntervalSecs = 3600;
+
+void touchFileMtimeIfStale(const QFileInfo &fi)
 {
-    const QByteArray local = QFile::encodeName(path);
+    const QDateTime mtime = fi.lastModified();
+    if (mtime.isValid() && mtime.secsTo(QDateTime::currentDateTime()) < kLruTouchIntervalSecs) {
+        return;
+    }
+    const QByteArray local = QFile::encodeName(fi.filePath());
     ::utimensat(AT_FDCWD, local.constData(), nullptr, 0);
 }
 
@@ -64,7 +71,6 @@ class MaImageResponse : public QQuickImageResponse
 public:
     MaImageResponse(MaImageProvider *provider,
                     const std::shared_ptr<std::atomic<bool>> &alive,
-                    IMaImageFetcher *fetcher,
                     const QString &id,
                     const QSize &requestedSize)
         : m_requestedSize(requestedSize)
@@ -98,23 +104,9 @@ public:
             return;
         }
 
-        if (!fetcher) {
-            m_errorString = tr("Image fetcher unavailable");
-            QMetaObject::invokeMethod(this, "finished", Qt::QueuedConnection);
-            return;
-        }
-
-        QUrl baseUrl;
-        QString token;
-        {
-            QMutexLocker locker(&provider->m_mutex);
-            baseUrl = provider->m_serverBaseUrl;
-            token = provider->m_accessToken;
-        }
-
         QPointer<MaImageResponse> guard(this);
-        fetcher->fetchImage(resolvedUrl, token, baseUrl,
-                            [guard, provider, alive, cachePath](const QByteArray &data, const QString &error) {
+        provider->fetchOrJoinArtwork(resolvedUrl, cachePath,
+                                     [guard](const QByteArray &data, const QString &error) {
             if (!guard || guard->m_cancelled.load(std::memory_order_acquire)) {
                 return;
             }
@@ -124,15 +116,7 @@ public:
                                              : error);
                 return;
             }
-            QThreadPool::globalInstance()->start(new LambdaRunnable([guard, provider, alive, cachePath, data]() {
-                if (alive && alive->load(std::memory_order_acquire)) {
-                    provider->writeToDiskCache(cachePath, data);
-                }
-                if (!guard || guard->m_cancelled.load(std::memory_order_acquire)) {
-                    return;
-                }
-                guard->decodeAndFinish(data);
-            }));
+            guard->decodeAndFinish(data);
         });
     }
 
@@ -217,10 +201,22 @@ void MaImageProvider::invalidate()
     if (m_alive) {
         m_alive->store(false, std::memory_order_release);
     }
-    QMutexLocker locker(&m_mutex);
-    m_fetcher = nullptr;
-    m_accessToken.fill(QChar(0));
-    m_accessToken.clear();
+    QList<FetchWaiter> cancelledWaiters;
+    {
+        QMutexLocker locker(&m_mutex);
+        m_fetcher = nullptr;
+        m_accessToken.fill(QChar(0));
+        m_accessToken.clear();
+        for (auto it = m_inFlightFetches.begin(); it != m_inFlightFetches.end(); ++it) {
+            cancelledWaiters.append(it.value());
+        }
+        m_inFlightFetches.clear();
+    }
+    for (const FetchWaiter &w : cancelledWaiters) {
+        if (w) {
+            w(QByteArray(), QCoreApplication::translate("ma::MaImageProvider", "Image provider shut down"));
+        }
+    }
 }
 
 void MaImageProvider::setServerConfig(const QUrl &serverBaseUrl, const QString &accessToken)
@@ -233,12 +229,7 @@ void MaImageProvider::setServerConfig(const QUrl &serverBaseUrl, const QString &
 QQuickImageResponse *MaImageProvider::requestImageResponse(const QString &id,
                                                            const QSize &requestedSize)
 {
-    IMaImageFetcher *fetcher = nullptr;
-    {
-        QMutexLocker locker(&m_mutex);
-        fetcher = m_fetcher;
-    }
-    return new MaImageResponse(this, m_alive, fetcher, id, requestedSize);
+    return new MaImageResponse(this, m_alive, id, requestedSize);
 }
 
 QUrl MaImageProvider::resolveArtworkUrl(const QString &imageKey, const QSize &requestedSize) const
@@ -305,8 +296,9 @@ QString MaImageProvider::cachedFilePath(const QString &imageKey) const
         return QString();
     }
     const QString path = cacheFileForKey(url.toString(QUrl::FullyEncoded));
-    if (QFileInfo::exists(path)) {
-        touchFileMtime(path);
+    const QFileInfo fi(path);
+    if (fi.exists()) {
+        touchFileMtimeIfStale(fi);
         return QUrl::fromLocalFile(path).toString();
     }
     return QString();
@@ -323,37 +315,85 @@ void MaImageProvider::prefetchArtwork(const QString &imageKey,
         return;
     }
 
-    IMaImageFetcher *fetcher = nullptr;
-    QUrl baseUrl;
-    QString token;
-    {
-        QMutexLocker locker(&m_mutex);
-        fetcher = m_fetcher;
-        baseUrl = m_serverBaseUrl;
-        token = m_accessToken;
-    }
-    if (!fetcher) {
-        return;
-    }
     const QUrl url = resolveArtworkUrl(imageKey, QSize());
     if (!url.isValid()) {
         return;
     }
     const QString cachePath = cacheFileForKey(url.toString(QUrl::FullyEncoded));
-    const std::shared_ptr<std::atomic<bool>> alive = m_alive;
-
-    fetcher->fetchImage(url, token, baseUrl,
-                          [this, alive, cachePath, onReady](const QByteArray &data, const QString &error) {
-        if (!alive || !alive->load(std::memory_order_acquire) || !error.isEmpty() || data.isEmpty()) {
+    fetchOrJoinArtwork(url, cachePath, [cachePath, onReady](const QByteArray &data, const QString &error) {
+        if (!error.isEmpty() || data.isEmpty()) {
             return;
         }
-        QThreadPool::globalInstance()->start(new LambdaRunnable([this, alive, cachePath, data, onReady]() {
+        if (onReady) {
+            onReady(QUrl::fromLocalFile(cachePath).toString());
+        }
+    });
+}
+
+void MaImageProvider::fetchOrJoinArtwork(const QUrl &resolvedUrl,
+                                         const QString &cachePath,
+                                         FetchWaiter waiter)
+{
+    const QString key = resolvedUrl.toString(QUrl::FullyEncoded);
+    IMaImageFetcher *fetcher = nullptr;
+    QUrl baseUrl;
+    QString token;
+    std::shared_ptr<std::atomic<bool>> alive;
+    {
+        QMutexLocker locker(&m_mutex);
+        if (m_inFlightFetches.contains(key)) {
+            m_inFlightFetches[key].append(std::move(waiter));
+            return;
+        }
+        fetcher = m_fetcher;
+        if (!fetcher) {
+            locker.unlock();
+            if (waiter) {
+                waiter(QByteArray(), QCoreApplication::translate("ma::MaImageProvider", "Image fetcher unavailable"));
+            }
+            return;
+        }
+        baseUrl = m_serverBaseUrl;
+        token = m_accessToken;
+        alive = m_alive;
+        m_inFlightFetches.insert(key, QList<FetchWaiter>{std::move(waiter)});
+    }
+
+    fetcher->fetchImage(resolvedUrl, token, baseUrl,
+                        [this, alive, key, cachePath](const QByteArray &data, const QString &error) {
+        if (!alive || !alive->load(std::memory_order_acquire)) {
+            return;
+        }
+        if (!error.isEmpty() || data.isEmpty()) {
+            QList<FetchWaiter> waiters;
+            {
+                QMutexLocker locker(&m_mutex);
+                waiters = m_inFlightFetches.take(key);
+            }
+            const QString err = error.isEmpty()
+                                    ? QCoreApplication::translate("ma::MaImageProvider", "Empty artwork response")
+                                    : error;
+            for (const FetchWaiter &w : waiters) {
+                if (w) {
+                    w(QByteArray(), err);
+                }
+            }
+            return;
+        }
+        QThreadPool::globalInstance()->start(new LambdaRunnable([this, alive, key, cachePath, data]() {
             if (!alive || !alive->load(std::memory_order_acquire)) {
                 return;
             }
             writeToDiskCache(cachePath, data);
-            if (onReady) {
-                onReady(QUrl::fromLocalFile(cachePath).toString());
+            QList<FetchWaiter> waiters;
+            {
+                QMutexLocker locker(&m_mutex);
+                waiters = m_inFlightFetches.take(key);
+            }
+            for (const FetchWaiter &w : waiters) {
+                if (w) {
+                    w(data, QString());
+                }
             }
         }));
     });
@@ -383,14 +423,18 @@ void MaImageProvider::clearCache()
 
 QByteArray MaImageProvider::readFromDiskCache(const QString &cachePath) const
 {
+    const QFileInfo fi(cachePath);
+    if (!fi.exists()) {
+        return QByteArray();
+    }
     QFile file(cachePath);
-    if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
+    if (!file.open(QIODevice::ReadOnly)) {
         return QByteArray();
     }
     const QByteArray bytes = file.readAll();
     file.close();
     if (!bytes.isEmpty()) {
-        touchFileMtime(cachePath);
+        touchFileMtimeIfStale(fi);
     }
     return bytes;
 }

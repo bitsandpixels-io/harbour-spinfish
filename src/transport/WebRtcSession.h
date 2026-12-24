@@ -93,6 +93,7 @@ public:
 public slots:
     /** @brief Re-initiates WebRTC signaling when connectivity returns after a drop. */
     void onOnlineStateChanged(bool isOnline);
+    void onAppActivated();
 
 signals:
     void apiStateChanged(ma::IMaTransport::ConnectionState state);
@@ -203,6 +204,7 @@ private:
     bool m_shouldBeConnected = false;
     bool m_reconnectHalted = false;
     bool m_tlsRejected = false;
+    bool m_isOnline = true;
     bool m_remoteDescriptionSet = false;
     bool m_httpProxyChannelRequested = false;
     bool m_sendspinRequested = false;

@@ -33,6 +33,13 @@ constexpr quint8 kSendspinMsgPlayerAudio = 4;
 constexpr quint8 kSendspinMsgArtworkMin = 8;
 constexpr quint8 kSendspinMsgArtworkMax = 11;
 constexpr quint32 kMaxPlausibleSendAheadUs = 60000000U;
+constexpr int kFastClockBurstSamples = 8;
+constexpr int kFastClockIntervalMs = 250;
+constexpr int kStreamingClockIntervalMs = 5000;
+constexpr int kIdleForegroundClockIntervalMs = 30000;
+constexpr int kInitialReconnectBackoffMs = 1500;
+constexpr int kMaxReconnectBackoffMs = 30000;
+constexpr int kPauseQuiesceDelayMs = 1500;
 
 bool isFlacSyncAtOffset(const QByteArray &frame, int offset)
 {
@@ -111,20 +118,19 @@ void SendspinDecoderWorker::decodeAndPush(const QByteArray &payload,
     if (!m_jitter || !m_clock) {
         return;
     }
-    QByteArray pcm;
     QString err;
-    if (!m_decoder.decodeChunk(payload, pcm, &err)) {
+    if (!m_decoder.decodeChunk(payload, m_pcmScratch, &err)) {
         emit decoderError(err);
         return;
     }
-    if (pcm.isEmpty()) {
+    if (m_pcmScratch.isEmpty()) {
         return;
     }
     const int64_t targetLocalUs = m_clock->isSynchronized()
                                       ? (m_clock->serverToLocalUs(serverTimestampUs) + extraDelayUs)
                                       : (m_clock->nowLocalUs() + extraDelayUs);
-    m_jitter->push(reinterpret_cast<const uint8_t *>(pcm.constData()),
-                   static_cast<size_t>(pcm.size()),
+    m_jitter->push(reinterpret_cast<const uint8_t *>(m_pcmScratch.constData()),
+                   static_cast<size_t>(m_pcmScratch.size()),
                    targetLocalUs);
 }
 
@@ -139,6 +145,7 @@ void SendspinDecoderWorker::flushStream()
 void SendspinDecoderWorker::stopStream()
 {
     m_decoder.reset();
+    m_pcmScratch.clear();
     if (m_jitter) {
         m_jitter->flushFromProducer();
     }
@@ -207,14 +214,13 @@ SendspinPlayer::SendspinPlayer(SettingsStore *settings,
     connect(m_wsTransport.get(), &ISendspinTransport::tlsCertificateUntrusted,
             this, &SendspinPlayer::tlsCertificateUntrusted);
 
-    m_clockTimer.setInterval(250);
+    m_clockTimer.setTimerType(Qt::CoarseTimer);
+    m_clockTimer.setInterval(kFastClockIntervalMs);
     connect(&m_clockTimer, &QTimer::timeout, this, &SendspinPlayer::onClockTimer);
 
-    m_stateTimer.setInterval(2000);
-    connect(&m_stateTimer, &QTimer::timeout, this, &SendspinPlayer::onStateTimer);
-
+    m_reconnectTimer.setTimerType(Qt::CoarseTimer);
     m_reconnectTimer.setSingleShot(true);
-    m_reconnectTimer.setInterval(2000);
+    m_reconnectTimer.setInterval(kInitialReconnectBackoffMs);
     connect(&m_reconnectTimer, &QTimer::timeout, this, &SendspinPlayer::reconnect);
 
     m_initialStateFallbackTimer.setSingleShot(true);
@@ -222,15 +228,21 @@ SendspinPlayer::SendspinPlayer(SettingsStore *settings,
     connect(&m_initialStateFallbackTimer, &QTimer::timeout,
             this, &SendspinPlayer::onInitialStateFallbackTimeout);
 
+    m_pauseQuiesceTimer.setTimerType(Qt::CoarseTimer);
+    m_pauseQuiesceTimer.setSingleShot(true);
+    m_pauseQuiesceTimer.setInterval(kPauseQuiesceDelayMs);
+    connect(&m_pauseQuiesceTimer, &QTimer::timeout,
+            this, &SendspinPlayer::onPauseQuiesceTimeout);
+
     refreshDirectKeySummary();
 }
 
 SendspinPlayer::~SendspinPlayer()
 {
     m_clockTimer.stop();
-    m_stateTimer.stop();
     m_reconnectTimer.stop();
     m_initialStateFallbackTimer.stop();
+    m_pauseQuiesceTimer.stop();
     m_authToken.fill(QChar(0));
     m_authToken.clear();
     if (m_audioSink) {
@@ -316,6 +328,7 @@ void SendspinPlayer::setServerEndpoint(const QUrl &maBaseUrl, const QString &aut
         }
     }
     if (!m_generatingUnifiedKey) {
+        resetReconnectBackoff();
         if (sameEndpoint && m_connected) {
             onAppActivated();
         } else {
@@ -335,7 +348,8 @@ void SendspinPlayer::stopTransport(bool clearEndpoint)
     m_shouldBeConnected = false;
     m_reconnectTimer.stop();
     m_clockTimer.stop();
-    m_stateTimer.stop();
+    m_pauseQuiesceTimer.stop();
+    resetReconnectBackoff();
     handleStreamEnd();
     if (clearEndpoint) {
         m_maBaseUrl = QUrl();
@@ -356,8 +370,12 @@ void SendspinPlayer::stopTransport(bool clearEndpoint)
 
 void SendspinPlayer::setBluetoothAudioActive(bool active, int syncOffsetMs)
 {
+    const int effectiveOffset = active ? syncOffsetMs : 0;
+    if (m_btActive == active && m_btSyncOffsetMs == effectiveOffset) {
+        return;
+    }
     m_btActive = active;
-    m_btSyncOffsetMs = active ? syncOffsetMs : 0;
+    m_btSyncOffsetMs = effectiveOffset;
     const int bufMs = m_settings ? m_settings->bufferMs() : 250;
     m_totalPlayoutDelayUs.store(static_cast<qint64>(bufMs + m_btSyncOffsetMs) * 1000LL,
                                 std::memory_order_relaxed);
@@ -573,6 +591,14 @@ void SendspinPlayer::setLocalVolume(int volumePercent)
     if (changed) {
         emit volumeChanged();
     }
+    // Avoid waking WiFi/radio on hardware volume presses from other apps while Spinfish is idle in background.
+    if (!m_appActive && !m_streamActive && !m_playing) {
+        if (changed) {
+            m_pendingVolumeSync = true;
+        }
+        return;
+    }
+    m_pendingVolumeSync = false;
     if (m_connected && m_initialStateSent) {
         sendClientState();
     }
@@ -885,9 +911,11 @@ void SendspinPlayer::onTransportConnected()
         return;
     }
     m_reconnectTimer.stop();
+    resetReconnectBackoff();
     m_connected = true;
     m_serverHelloReceived = false;
     m_initialStateSent = false;
+    m_pendingVolumeSync = false;
     m_initialStateFallbackTimer.stop();
     m_clockSync.reset();
     m_clockSamplesSent = 0;
@@ -898,10 +926,8 @@ void SendspinPlayer::onTransportConnected()
     emit connectionStateChanged();
 
     sendClientHello();
-    m_clockTimer.setInterval(250);
-    m_clockTimer.start();
+    updateClockTimerCadence();
     sendClientTime();
-    m_stateTimer.start();
 }
 
 void SendspinPlayer::onTransportDisconnected(const QString &reason)
@@ -910,8 +936,8 @@ void SendspinPlayer::onTransportDisconnected(const QString &reason)
         return;
     }
     m_clockTimer.stop();
-    m_stateTimer.stop();
     m_initialStateFallbackTimer.stop();
+    m_pauseQuiesceTimer.stop();
     m_serverHelloReceived = false;
     m_initialStateSent = false;
     handleStreamEnd();
@@ -920,8 +946,8 @@ void SendspinPlayer::onTransportDisconnected(const QString &reason)
     setStatusText(reason.isEmpty() ? tr("Disconnected") : reason);
     emit connectionStateChanged();
 
-    if (m_shouldBeConnected && m_enabled && m_maBaseUrl.isValid()) {
-        m_reconnectTimer.start();
+    if (m_shouldBeConnected && m_enabled && m_maBaseUrl.isValid() && m_isOnline) {
+        scheduleReconnect();
     }
 }
 
@@ -976,8 +1002,13 @@ void SendspinPlayer::onTransportBinary(const QByteArray &data)
     }
     const quint8 msgType = static_cast<quint8>(data.at(0));
     if (msgType == kSendspinMsgPlayerAudio) {
-        if (m_streamActive && m_audioSink && m_audioSink->needsRecovery()) {
-            QMetaObject::invokeMethod(m_audioSink, "ensureActive", Qt::QueuedConnection);
+        if (m_streamActive) {
+            if (!m_playing && m_pauseQuiesceTimer.isActive()) {
+                m_pauseQuiesceTimer.start();
+            }
+            if (m_audioSink && m_audioSink->needsRecovery()) {
+                QMetaObject::invokeMethod(m_audioSink, "ensureActive", Qt::QueuedConnection);
+            }
         }
         if (m_detectedAudioHeaderBytes == 0) {
             m_detectedAudioHeaderBytes = detectAudioHeaderBytes(data);
@@ -1023,17 +1054,47 @@ void SendspinPlayer::onTransportError(const QString &error)
 
 void SendspinPlayer::onOnlineStateChanged(bool isOnline)
 {
+    m_isOnline = isOnline;
+    if (!isOnline) {
+        m_reconnectTimer.stop();
+        return;
+    }
+    resetReconnectBackoff();
     if (!m_connected) {
         m_clockSync.reset();
     }
-    if (isOnline && m_shouldBeConnected && m_enabled && !m_connected && m_maBaseUrl.isValid()) {
+    if (m_shouldBeConnected && m_enabled && !m_connected && m_maBaseUrl.isValid()) {
         reconnect();
-    } else if (isOnline && m_connected) {
+    } else if (m_connected) {
         m_clockSamplesSent = 0;
-        m_clockTimer.setInterval(250);
-        m_clockTimer.start();
         m_lastClockTickUs = m_clockSync.nowLocalUs();
+        updateClockTimerCadence();
         sendClientTime();
+    }
+}
+
+void SendspinPlayer::setAppActive(bool active)
+{
+    if (m_appActive == active) {
+        return;
+    }
+    m_appActive = active;
+    if (m_appActive) {
+        if (m_pendingVolumeSync) {
+            m_pendingVolumeSync = false;
+            if (m_connected && m_initialStateSent) {
+                sendClientState();
+            }
+            if (m_enabled) {
+                emit localVolumeSyncRequested(m_volume);
+            }
+        }
+        onAppActivated();
+        if (m_connected) {
+            emit telemetryChanged();
+        }
+    } else {
+        updateClockTimerCadence();
     }
 }
 
@@ -1042,6 +1103,7 @@ void SendspinPlayer::onAppActivated()
     if (!m_enabled || !m_shouldBeConnected || !m_maBaseUrl.isValid()) {
         return;
     }
+    resetReconnectBackoff();
     if (!m_connected) {
         if (!m_activeTransport || m_activeTransport->state() == ISendspinTransport::State::Disconnected) {
             reconnect();
@@ -1049,11 +1111,10 @@ void SendspinPlayer::onAppActivated()
         return;
     }
     m_clockSamplesSent = 0;
-    m_clockTimer.setInterval(250);
-    m_clockTimer.start();
     m_lastClockTickUs = m_clockSync.nowLocalUs();
+    updateClockTimerCadence();
     sendClientTime();
-    if (m_streamActive && m_audioSink && m_audioSink->needsRecovery()) {
+    if (m_streamActive && m_playing && m_audioSink && m_audioSink->needsRecovery()) {
         QMetaObject::invokeMethod(m_audioSink, "ensureActive", Qt::QueuedConnection);
     }
 }
@@ -1061,17 +1122,16 @@ void SendspinPlayer::onAppActivated()
 void SendspinPlayer::onClockTimer()
 {
     const qint64 nowUs = m_clockSync.nowLocalUs();
-    if (m_lastClockTickUs > 0 && (nowUs - m_lastClockTickUs) > 5000000LL) {
-        // Woke after CPU sleep/stall: re-run fast clock sync burst.
+    if (m_lastClockTickUs > 0 && (nowUs - m_lastClockTickUs) > 60000000LL) {
+        // Woke after long CPU sleep/stall: re-run fast clock sync burst.
         m_clockSamplesSent = 0;
-        m_clockTimer.setInterval(250);
     }
     m_lastClockTickUs = nowUs;
 
     ++m_unansweredTimePings;
-    if (m_unansweredTimePings >= 5
+    if (m_unansweredTimePings >= 3
         && m_lastServerActivityUs > 0
-        && (nowUs - m_lastServerActivityUs) >= 10000000LL) {
+        && (nowUs - m_lastServerActivityUs) >= 15000000LL) {
         // Connection has gone silent / half-open; force a clean reconnect.
         m_unansweredTimePings = 0;
         reconnect();
@@ -1080,18 +1140,19 @@ void SendspinPlayer::onClockTimer()
 
     sendClientTime();
     ++m_clockSamplesSent;
-    if (m_clockSamplesSent >= 10 && m_clockTimer.interval() < 2000) {
-        m_clockTimer.setInterval(2000);
-    }
+    updateClockTimerCadence();
 }
 
-void SendspinPlayer::onStateTimer()
+void SendspinPlayer::onPauseQuiesceTimeout()
 {
-    if (m_initialStateSent || m_clockSync.isSynchronized()) {
-        m_initialStateSent = true;
-        sendClientState();
-        emit telemetryChanged();
+    if (!m_streamActive || m_playing || !m_audioSink) {
+        return;
     }
+    if (m_jitterBuffer.availableBytes() > 0) {
+        m_pauseQuiesceTimer.start();
+        return;
+    }
+    QMetaObject::invokeMethod(m_audioSink, "quiesceForPause", Qt::QueuedConnection);
 }
 
 void SendspinPlayer::onSystemAudioInterrupted()
@@ -1143,6 +1204,14 @@ void SendspinPlayer::onSystemVolumeChanged(int percent)
     if (changed) {
         emit volumeChanged();
     }
+    // Avoid waking WiFi/radio on hardware volume presses from other apps while Spinfish is idle in background.
+    if (!m_appActive && !m_streamActive && !m_playing) {
+        if (changed) {
+            m_pendingVolumeSync = true;
+        }
+        return;
+    }
+    m_pendingVolumeSync = false;
     if (m_connected && m_initialStateSent) {
         sendClientState();
     }
@@ -1372,6 +1441,7 @@ void SendspinPlayer::handleStreamStart(const QJsonObject &payload)
                               Q_ARG(int, outputBits),
                               Q_ARG(int, bufMs));
 
+    m_pauseQuiesceTimer.stop();
     m_streamActive = true;
     setPlaying(true);
     m_activeCodecBadge = tr("%1 %2 / %3-bit")
@@ -1379,15 +1449,24 @@ void SendspinPlayer::handleStreamStart(const QJsonObject &payload)
                              .arg(bitDepth);
     emit streamInfoChanged();
 
+    if (m_pendingVolumeSync) {
+        m_pendingVolumeSync = false;
+        if (m_connected && m_initialStateSent) {
+            sendClientState();
+        }
+        if (m_enabled) {
+            emit localVolumeSyncRequested(m_volume);
+        }
+    }
+
     if (m_connected) {
         const qint64 nowUs = m_clockSync.nowLocalUs();
         if (m_lastClockTickUs == 0 || (nowUs - m_lastClockTickUs) > 2000000LL) {
             m_clockSamplesSent = 0;
-            m_clockTimer.setInterval(250);
-            m_clockTimer.start();
             m_lastClockTickUs = nowUs;
             sendClientTime();
         }
+        updateClockTimerCadence();
     }
 }
 
@@ -1398,6 +1477,7 @@ void SendspinPlayer::handleStreamClear()
 
 void SendspinPlayer::handleStreamEnd()
 {
+    m_pauseQuiesceTimer.stop();
     if (!m_streamActive) {
         return;
     }
@@ -1409,6 +1489,7 @@ void SendspinPlayer::handleStreamEnd()
     emit streamInfoChanged();
     QMetaObject::invokeMethod(m_decoderWorker, "stopStream", Qt::QueuedConnection);
     QMetaObject::invokeMethod(m_audioSink, "stopStream", Qt::QueuedConnection);
+    updateClockTimerCadence();
 }
 
 void SendspinPlayer::handleServerCommand(const QJsonObject &payload)
@@ -1474,8 +1555,52 @@ void SendspinPlayer::handleServerTime(const QJsonObject &payload)
     if (t1 > 0 && t2 > 0 && t3 > 0) {
         m_clockSync.addSample(t1, t2, t3, t4);
         maybeSendInitialClientState();
-        emit telemetryChanged();
+        if (m_appActive) {
+            emit telemetryChanged();
+        }
     }
+}
+
+void SendspinPlayer::updateClockTimerCadence()
+{
+    if (!m_connected) {
+        m_clockTimer.stop();
+        return;
+    }
+    if (m_clockSamplesSent < kFastClockBurstSamples) {
+        if (!m_clockTimer.isActive() || m_clockTimer.interval() != kFastClockIntervalMs) {
+            m_clockTimer.start(kFastClockIntervalMs);
+        }
+        return;
+    }
+    if (m_streamActive) {
+        if (!m_clockTimer.isActive() || m_clockTimer.interval() != kStreamingClockIntervalMs) {
+            m_clockTimer.start(kStreamingClockIntervalMs);
+        }
+        return;
+    }
+    if (m_appActive) {
+        if (!m_clockTimer.isActive() || m_clockTimer.interval() != kIdleForegroundClockIntervalMs) {
+            m_clockTimer.start(kIdleForegroundClockIntervalMs);
+        }
+        return;
+    }
+    // Idle and in background: stop periodic wakeups so CPU & WiFi/modem enter deep sleep.
+    m_clockTimer.stop();
+}
+
+void SendspinPlayer::scheduleReconnect()
+{
+    if (m_reconnectTimer.isActive() || !m_isOnline) {
+        return;
+    }
+    m_reconnectTimer.start(m_reconnectBackoffMs);
+    m_reconnectBackoffMs = qMin(m_reconnectBackoffMs * 2, kMaxReconnectBackoffMs);
+}
+
+void SendspinPlayer::resetReconnectBackoff()
+{
+    m_reconnectBackoffMs = kInitialReconnectBackoffMs;
 }
 
 void SendspinPlayer::setStatusText(const QString &text)
@@ -1489,6 +1614,11 @@ void SendspinPlayer::setStatusText(const QString &text)
 
 void SendspinPlayer::setPlaying(bool playing)
 {
+    if (playing) {
+        m_pauseQuiesceTimer.stop();
+    } else if (m_streamActive) {
+        m_pauseQuiesceTimer.start();
+    }
     if (m_playing == playing) {
         return;
     }

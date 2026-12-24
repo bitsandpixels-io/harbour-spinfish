@@ -88,6 +88,7 @@ WebRtcSession::WebRtcSession(SettingsStore *settings, QObject *parent)
 {
     qRegisterMetaType<quint64>("quint64");
 
+    m_reconnectTimer.setTimerType(Qt::CoarseTimer);
     m_reconnectTimer.setSingleShot(true);
     connect(&m_reconnectTimer, &QTimer::timeout, this, &WebRtcSession::onReconnectTimer);
 
@@ -465,7 +466,24 @@ void WebRtcSession::sendSendspinBinary(const QByteArray &data)
 
 void WebRtcSession::onOnlineStateChanged(bool isOnline)
 {
-    if (!isOnline || !m_shouldBeConnected || m_reconnectHalted || m_tlsRejected) {
+    m_isOnline = isOnline;
+    if (!isOnline) {
+        m_reconnectTimer.stop();
+        return;
+    }
+    if (!m_shouldBeConnected || m_reconnectHalted || m_tlsRejected) {
+        return;
+    }
+    if (m_apiState == IMaTransport::ConnectionState::Disconnected) {
+        m_reconnectTimer.stop();
+        resetBackoff();
+        startAttempt();
+    }
+}
+
+void WebRtcSession::onAppActivated()
+{
+    if (!m_isOnline || !m_shouldBeConnected || m_reconnectHalted || m_tlsRejected) {
         return;
     }
     if (m_apiState == IMaTransport::ConnectionState::Disconnected) {
@@ -1368,7 +1386,7 @@ void WebRtcSession::setApiState(IMaTransport::ConnectionState state)
 
 void WebRtcSession::scheduleReconnect()
 {
-    if (m_reconnectTimer.isActive()) {
+    if (!m_isOnline || m_reconnectTimer.isActive()) {
         return;
     }
     m_reconnectTimer.start(m_backoffMs);

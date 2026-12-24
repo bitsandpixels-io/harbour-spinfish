@@ -179,7 +179,8 @@ bool AudioDecoder::decodeChunk(const QByteArray &payload,
                                QByteArray &pcmOut,
                                QString *errorOut)
 {
-    pcmOut.clear();
+    // resize(0) preserves allocated heap capacity across chunks (unlike clear() in Qt 5).
+    pcmOut.resize(0);
     if (payload.isEmpty()) {
         return true;
     }
@@ -290,7 +291,7 @@ bool AudioDecoder::decodeFlacChunk(const QByteArray &payload,
         if (!convertS32ToOutput(m_s32Scratch.data(), totalSamples, 32, m_outputBitDepth, m_chunkScratch)) {
             drflac_close(flac);
             m_flacPending.clear();
-            pcmOut.clear();
+            pcmOut.resize(0);
             if (errorOut) {
                 *errorOut = QCoreApplication::translate("ma::AudioDecoder", "FLAC output buffer overflow");
             }
@@ -299,7 +300,7 @@ bool AudioDecoder::decodeFlacChunk(const QByteArray &payload,
         if (pcmOut.size() + m_chunkScratch.size() > kMaxDecodedChunkBytes) {
             drflac_close(flac);
             m_flacPending.clear();
-            pcmOut.clear();
+            pcmOut.resize(0);
             if (errorOut) {
                 *errorOut = QCoreApplication::translate("ma::AudioDecoder", "Decoded FLAC chunk exceeds safety limit");
             }
@@ -365,7 +366,11 @@ bool AudioDecoder::decodePcmChunk(const QByteArray &payload, QByteArray &pcmOut,
     if (m_inputBitDepth == 16) {
         const size_t sampleCount = static_cast<size_t>(payload.size()) / 2U;
         if (m_outputBitDepth == 16) {
-            pcmOut = payload.left(static_cast<int>(sampleCount * 2U));
+            const int byteCount = static_cast<int>(sampleCount * 2U);
+            pcmOut.resize(byteCount);
+            if (byteCount > 0) {
+                std::memcpy(pcmOut.data(), payload.constData(), static_cast<size_t>(byteCount));
+            }
             return true;
         }
         if (m_s16Scratch.size() < sampleCount) {
@@ -442,18 +447,32 @@ bool AudioDecoder::convertS32ToOutput(const int32_t *src,
         return false;
     }
     if (targetBits == 32) {
-        pcmOut.resize(static_cast<int>(sampleCount * sizeof(int32_t)));
+        const size_t byteCount = sampleCount * sizeof(int32_t);
+        pcmOut.resize(static_cast<int>(byteCount));
+#if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
+        if (byteCount > 0) {
+            std::memcpy(pcmOut.data(), src, byteCount);
+        }
+#else
         auto *dst = reinterpret_cast<uchar *>(pcmOut.data());
         for (size_t i = 0; i < sampleCount; ++i) {
             qToLittleEndian<qint32>(src[i], dst + i * 4U);
         }
+#endif
         return true;
     }
     pcmOut.resize(static_cast<int>(sampleCount * sizeof(int16_t)));
+#if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
+    auto *dst = reinterpret_cast<int16_t *>(pcmOut.data());
+    for (size_t i = 0; i < sampleCount; ++i) {
+        dst[i] = static_cast<int16_t>(src[i] >> 16);
+    }
+#else
     auto *dst = reinterpret_cast<uchar *>(pcmOut.data());
     for (size_t i = 0; i < sampleCount; ++i) {
         qToLittleEndian<qint16>(static_cast<int16_t>(src[i] >> 16), dst + i * 2U);
     }
+#endif
     return true;
 }
 
@@ -467,18 +486,33 @@ bool AudioDecoder::convertS16ToOutput(const int16_t *src,
         return false;
     }
     if (targetBits == 16) {
-        pcmOut.resize(static_cast<int>(sampleCount * sizeof(int16_t)));
+        const size_t byteCount = sampleCount * sizeof(int16_t);
+        pcmOut.resize(static_cast<int>(byteCount));
+#if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
+        if (byteCount > 0) {
+            std::memcpy(pcmOut.data(), src, byteCount);
+        }
+#else
         auto *dst = reinterpret_cast<uchar *>(pcmOut.data());
         for (size_t i = 0; i < sampleCount; ++i) {
             qToLittleEndian<qint16>(src[i], dst + i * 2U);
         }
+#endif
         return true;
     }
     pcmOut.resize(static_cast<int>(sampleCount * sizeof(int32_t)));
+#if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
+    auto *dst = reinterpret_cast<int32_t *>(pcmOut.data());
+    for (size_t i = 0; i < sampleCount; ++i) {
+        dst[i] = static_cast<int32_t>(static_cast<uint32_t>(static_cast<uint16_t>(src[i])) << 16);
+    }
+#else
     auto *dst = reinterpret_cast<uchar *>(pcmOut.data());
     for (size_t i = 0; i < sampleCount; ++i) {
-        qToLittleEndian<qint32>(static_cast<int32_t>(src[i]) << 16, dst + i * 4U);
+        qToLittleEndian<qint32>(static_cast<qint32>(static_cast<uint32_t>(static_cast<uint16_t>(src[i])) << 16),
+                                dst + i * 4U);
     }
+#endif
     return true;
 }
 

@@ -49,6 +49,7 @@ public:
 public slots:
     /** @brief Triggers an immediate reconnect when the OS network comes back online. */
     void onOnlineStateChanged(bool isOnline);
+    void onAppActivated();
 
 private slots:
     void onConnected();
@@ -72,6 +73,7 @@ private:
     bool m_shouldBeConnected = false;
     bool m_reconnectHalted = false;
     bool m_tlsRejected = false;
+    bool m_isOnline = true;
     int m_backoffMs = 1000;
 };
 

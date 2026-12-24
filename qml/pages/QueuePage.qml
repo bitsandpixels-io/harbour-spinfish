@@ -5,7 +5,15 @@ Page {
     id: page
     allowedOrientations: Orientation.All
 
-    Component.onCompleted: appController.queueModel.reload()
+    Component.onCompleted: appController.queueModel.setPageActive(true)
+    Component.onDestruction: appController.queueModel.setPageActive(false)
+    onStatusChanged: {
+        if (status === PageStatus.Active) {
+            appController.queueModel.setPageActive(true)
+        } else if (status === PageStatus.Inactive) {
+            appController.queueModel.setPageActive(false)
+        }
+    }
 
     SilicaListView {
         id: listView

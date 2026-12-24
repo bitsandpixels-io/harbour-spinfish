@@ -141,6 +141,7 @@ void QueueListModel::reload()
 {
     ++m_generation;
     m_hasMore = false;
+    m_dirty = false;
     setErrorText(QString());
 
     if (m_queueId.isEmpty() || !m_client || m_client->state() != MaClient::ClientState::Ready) {
@@ -150,11 +151,23 @@ void QueueListModel::reload()
             endResetModel();
             emit countChanged();
         }
+        m_lastCurrentIndex = -1;
         setLoading(false);
         return;
     }
 
     fetchPage(0, true);
+}
+
+void QueueListModel::setPageActive(bool active)
+{
+    if (m_pageActive == active) {
+        return;
+    }
+    m_pageActive = active;
+    if (m_pageActive && (m_dirty || (m_items.isEmpty() && !m_queueId.isEmpty()))) {
+        reload();
+    }
 }
 
 void QueueListModel::onActiveQueueChanged(const QString &queueId)
@@ -164,13 +177,39 @@ void QueueListModel::onActiveQueueChanged(const QString &queueId)
     }
     m_queueId = queueId;
     emit queueIdChanged();
-    reload();
+    if (m_pageActive) {
+        reload();
+        return;
+    }
+    ++m_generation;
+    m_hasMore = false;
+    m_dirty = true;
+    m_lastCurrentIndex = -1;
+    setLoading(false);
+    if (!m_items.isEmpty()) {
+        beginResetModel();
+        m_items.clear();
+        endResetModel();
+        emit countChanged();
+    }
 }
 
 void QueueListModel::onActiveMediaChanged()
 {
-    if (!m_items.isEmpty()) {
-        emit dataChanged(index(0), index(m_items.size() - 1), {IsCurrentRole});
+    const int curIdx = m_players ? m_players->activeQueueIndex() : -1;
+    if (curIdx == m_lastCurrentIndex) {
+        return;
+    }
+    const int prevIdx = m_lastCurrentIndex;
+    m_lastCurrentIndex = curIdx;
+    if (m_items.isEmpty()) {
+        return;
+    }
+    if (prevIdx >= 0 && prevIdx < m_items.size()) {
+        emit dataChanged(index(prevIdx), index(prevIdx), {IsCurrentRole});
+    }
+    if (curIdx >= 0 && curIdx < m_items.size() && curIdx != prevIdx) {
+        emit dataChanged(index(curIdx), index(curIdx), {IsCurrentRole});
     }
 }
 
@@ -178,7 +217,11 @@ void QueueListModel::onQueueItemsUpdated(const QJsonObject &queueObj)
 {
     const QString updatedId = queueObj.value(QStringLiteral("queue_id")).toString();
     if (!updatedId.isEmpty() && updatedId == m_queueId) {
-        reload();
+        if (m_pageActive) {
+            reload();
+        } else {
+            m_dirty = true;
+        }
     }
 }
 
@@ -217,6 +260,7 @@ void QueueListModel::fetchPage(int offset, bool reset)
         guard->m_hasMore = parsed.size() >= kPageSize;
 
         if (reset) {
+            guard->m_lastCurrentIndex = guard->m_players ? guard->m_players->activeQueueIndex() : -1;
             guard->beginResetModel();
             guard->m_items = std::move(parsed);
             guard->endResetModel();

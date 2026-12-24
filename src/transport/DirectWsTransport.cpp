@@ -17,6 +17,7 @@ DirectWsTransport::DirectWsTransport(SettingsStore *settings, QObject *parent)
     , m_settings(settings)
     , m_socket(new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this))
 {
+    m_reconnectTimer.setTimerType(Qt::CoarseTimer);
     m_reconnectTimer.setSingleShot(true);
     connect(&m_reconnectTimer, &QTimer::timeout, this, &DirectWsTransport::onReconnectTimer);
 
@@ -202,7 +203,24 @@ void DirectWsTransport::onReconnectTimer()
 
 void DirectWsTransport::onOnlineStateChanged(bool isOnline)
 {
-    if (!isOnline || !m_shouldBeConnected || m_reconnectHalted || m_tlsRejected) {
+    m_isOnline = isOnline;
+    if (!isOnline) {
+        m_reconnectTimer.stop();
+        return;
+    }
+    if (!m_shouldBeConnected || m_reconnectHalted || m_tlsRejected) {
+        return;
+    }
+    if (m_state == ConnectionState::Disconnected) {
+        m_reconnectTimer.stop();
+        resetBackoff();
+        openSocket();
+    }
+}
+
+void DirectWsTransport::onAppActivated()
+{
+    if (!m_isOnline || !m_shouldBeConnected || m_reconnectHalted || m_tlsRejected) {
         return;
     }
     if (m_state == ConnectionState::Disconnected) {
@@ -223,7 +241,7 @@ void DirectWsTransport::setState(ConnectionState state)
 
 void DirectWsTransport::scheduleReconnect()
 {
-    if (m_reconnectTimer.isActive()) {
+    if (!m_isOnline || m_reconnectTimer.isActive()) {
         return;
     }
     m_reconnectTimer.start(m_backoffMs);

@@ -61,6 +61,9 @@ public:
     /** @brief Reloads page 0 of player_queues/items for the current active queue. */
     Q_INVOKABLE void reload();
 
+    /** @brief Controls whether live queue events auto-fetch over the network (only while QueuePage is open). */
+    Q_INVOKABLE void setPageActive(bool active);
+
 signals:
     void queueIdChanged();
     void loadingChanged();
@@ -83,6 +86,9 @@ private:
     QVector<QueueItem> m_items;
     bool m_loading = false;
     bool m_hasMore = false;
+    bool m_pageActive = false;
+    bool m_dirty = true;
+    int m_lastCurrentIndex = -1;
     quint64 m_generation = 0;
     QString m_errorText;
 };

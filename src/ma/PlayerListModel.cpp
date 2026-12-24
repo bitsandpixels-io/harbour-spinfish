@@ -9,9 +9,25 @@
 
 #include <algorithm>
 
+#ifdef __linux__
+#include <time.h>
+#endif
+
 namespace ma {
 
 namespace {
+#if defined(__linux__) && defined(CLOCK_BOOTTIME)
+bool readBootTimeMs(qint64 &outMs)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) != 0) {
+        return false;
+    }
+    outMs = static_cast<qint64>(ts.tv_sec) * 1000LL + static_cast<qint64>(ts.tv_nsec) / 1000000LL;
+    return true;
+}
+#endif
+
 bool playerSortLess(const PlayerInfo &a, const PlayerInfo &b)
 {
     if (a.available != b.available) {
@@ -37,6 +53,14 @@ PlayerListModel::PlayerListModel(MaClient *client,
     , m_settings(settings)
 {
     m_elapsedClock.start();
+#if defined(__linux__) && defined(CLOCK_BOOTTIME)
+    qint64 bootMs = 0;
+    if (readBootTimeMs(bootMs)) {
+        m_bootOriginMs = bootMs;
+        m_useBootTime = true;
+    }
+#endif
+    m_tickTimer.setTimerType(Qt::CoarseTimer);
     m_tickTimer.setInterval(1000);
     connect(&m_tickTimer, &QTimer::timeout, this, &PlayerListModel::onElapsedTick);
 
@@ -355,7 +379,7 @@ double PlayerListModel::elapsedTimeForPlayer(const QString &playerId) const
     if (it != m_elapsedByKey.cend()) {
         elapsed = it->baseSec;
         if (it->playing) {
-            const qint64 deltaMs = qMax<qint64>(0, m_elapsedClock.elapsed() - it->updatedMonoMs);
+            const qint64 deltaMs = qMax<qint64>(0, nowMonoMs() - it->updatedMonoMs);
             elapsed += static_cast<double>(deltaMs) / 1000.0;
         }
     } else {
@@ -544,6 +568,18 @@ QVariantList PlayerListModel::availableGroupCandidates(const QString &targetPlay
         out.append(row);
     }
     return out;
+}
+
+void PlayerListModel::setUiActive(bool active)
+{
+    if (m_uiActive == active) {
+        return;
+    }
+    m_uiActive = active;
+    updateTickTimerState();
+    if (m_uiActive && hasActiveMedia()) {
+        emit activeProgressChanged();
+    }
 }
 
 void PlayerListModel::refresh()
@@ -1110,7 +1146,19 @@ void PlayerListModel::onQueueUpdated(const QJsonObject &obj)
 void PlayerListModel::onElapsedTick()
 {
     emit activeProgressChanged();
-    emit playerStateUpdated();
+}
+
+qint64 PlayerListModel::nowMonoMs() const
+{
+#if defined(__linux__) && defined(CLOCK_BOOTTIME)
+    if (m_useBootTime) {
+        qint64 bootMs = 0;
+        if (readBootTimeMs(bootMs)) {
+            return bootMs - m_bootOriginMs;
+        }
+    }
+#endif
+    return m_elapsedClock.elapsed();
 }
 
 int PlayerListModel::findPlayerIndex(const QString &playerId) const
@@ -1214,7 +1262,7 @@ void PlayerListModel::updateElapsedTracking(const QString &key,
     }
     ElapsedEntry entry;
     entry.baseSec = elapsedSec;
-    entry.updatedMonoMs = m_elapsedClock.elapsed();
+    entry.updatedMonoMs = nowMonoMs();
     entry.playing = (state == QLatin1String("playing"));
     m_elapsedByKey.insert(key, entry);
     updateTickTimerState();
@@ -1222,11 +1270,7 @@ void PlayerListModel::updateElapsedTracking(const QString &key,
 
 void PlayerListModel::updateTickTimerState()
 {
-    const bool activePlaying = activeIsPlaying();
-    const QString localId = localPlayerId();
-    const bool localPlaying = !localId.isEmpty()
-                              && playbackStateForPlayer(localId) == QLatin1String("playing");
-    if (activePlaying || localPlaying) {
+    if (m_uiActive && activeIsPlaying()) {
         if (!m_tickTimer.isActive()) {
             m_tickTimer.start();
         }

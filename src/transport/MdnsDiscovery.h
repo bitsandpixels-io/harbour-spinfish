@@ -2,6 +2,8 @@
 
 #include <QHash>
 #include <QHostAddress>
+#include <QList>
+#include <QNetworkInterface>
 #include <QObject>
 #include <QString>
 #include <QTimer>
@@ -80,6 +82,7 @@ private:
     void rebuildServerList();
 
     std::unique_ptr<QUdpSocket> m_socket;
+    QList<QNetworkInterface> m_multicastInterfaces;
     QTimer m_queryTimer;
     QTimer m_stopTimer;
     bool m_scanning = false;

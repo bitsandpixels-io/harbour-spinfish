@@ -199,8 +199,9 @@ void AudioOutputSink::startStream(int sampleRate, int channels, int outputBits, 
     m_suspendDebounceTimer.stop();
     m_resumeCheckTimer.stop();
     m_audioOutput.reset(new QAudioOutput(dev, fmt, this));
-    // Keep PulseAudio internal buffer modest (<= 120 ms) while JitterBuffer holds the main cushion.
-    const int deviceBufferMs = std::max(40, std::min(120, bufferMs / 2));
+    // Keep PulseAudio internal buffer sized so larger user jitter buffers allow longer CPU sleep
+    // intervals between pull callbacks while JitterIODevice tracks exact queued latency.
+    const int deviceBufferMs = std::max(50, std::min(200, bufferMs / 2));
     const int bytesPerSec = fmt.sampleRate() * fmt.channelCount() * (fmt.sampleSize() / 8);
     m_audioOutput->setBufferSize((bytesPerSec * deviceBufferMs) / 1000);
 
@@ -243,6 +244,28 @@ void AudioOutputSink::stopStream()
         m_ioDevice.reset();
     }
     emit streamStopped();
+}
+
+void AudioOutputSink::quiesceForPause()
+{
+    if (!m_streamConfigured) {
+        return;
+    }
+    m_expectingStop = true;
+    m_hasBeenActive = false;
+    m_needsRecovery.store(true, std::memory_order_release);
+    m_suspendDebounceTimer.stop();
+    m_resumeCheckTimer.stop();
+    if (m_audioOutput) {
+        disconnect(m_audioOutput.get(), &QAudioOutput::stateChanged,
+                   this, &AudioOutputSink::onAudioStateChanged);
+        m_audioOutput->stop();
+        m_audioOutput.reset();
+    }
+    if (m_ioDevice) {
+        m_ioDevice->close();
+        m_ioDevice.reset();
+    }
 }
 
 void AudioOutputSink::ensureActive()

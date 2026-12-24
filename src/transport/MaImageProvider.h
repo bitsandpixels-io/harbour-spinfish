@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QHash>
+#include <QList>
 #include <QMutex>
 #include <QObject>
 #include <QQuickAsyncImageProvider>
@@ -51,7 +53,11 @@ public:
 
 private:
     friend class MaImageResponse;
+    using FetchWaiter = std::function<void(const QByteArray &data, const QString &error)>;
 
+    void fetchOrJoinArtwork(const QUrl &resolvedUrl,
+                            const QString &cachePath,
+                            FetchWaiter waiter);
     QByteArray readFromDiskCache(const QString &cachePath) const;
     void writeToDiskCache(const QString &cachePath, const QByteArray &bytes);
     void evictIfNeededLocked();
@@ -62,6 +68,7 @@ private:
     QUrl m_serverBaseUrl;
     QString m_accessToken;
     QString m_cacheDir;
+    QHash<QString, QList<FetchWaiter>> m_inFlightFetches;
 };
 
 } // namespace ma

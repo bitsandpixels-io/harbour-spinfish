@@ -134,6 +134,7 @@ private:
     void handleServerInfoObject(const QJsonObject &info);
     void handleEventMessage(const QJsonObject &msg);
     void failAllPending(const QString &reason);
+    void rearmTimeoutTimer();
 
     IMaTransport *m_transport = nullptr;
     QUrl m_serverBaseUrl;
@@ -150,6 +151,7 @@ private:
     QHash<QString, PendingCall> m_pendingCalls;
     QElapsedTimer m_clock;
     QTimer m_timeoutTimer;
+    qint64 m_armedDeadlineMs = 0;
 };
 
 } // namespace ma
