@@ -139,6 +139,9 @@ public:
     Q_INVOKABLE bool importDirectPeerPairing(const QString &remotePubBase64,
                                              const QString &pskBase64 = QString());
 
+    /** @brief Resets cached Direct mode key status after clearing Sailfish Secrets. */
+    void clearDirectKeyState();
+
     /** @brief Parses a type-4 binary audio frame (supporting both 13-byte and legacy 9-byte headers). */
     static bool parseAudioBinaryFrame(const QByteArray &frame,
                                       qint64 &serverTimestampUsOut,

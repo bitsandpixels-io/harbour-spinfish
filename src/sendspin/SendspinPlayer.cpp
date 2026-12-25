@@ -357,6 +357,21 @@ void SendspinPlayer::stopTransport(bool clearEndpoint)
     emit connectionStateChanged();
 }
 
+void SendspinPlayer::clearDirectKeyState()
+{
+    const bool changed = !m_localPublicKeyBase64.isEmpty() || m_hasDirectPairing;
+    m_localPublicKeyBase64.clear();
+    m_hasDirectPairing = false;
+    m_directPubLoaded = true;
+    m_generatingUnifiedKey = false;
+    if (m_wsTransport) {
+        m_wsTransport->setNoiseCredentials(QByteArray(), QByteArray(), QByteArray(), QByteArray());
+    }
+    if (changed) {
+        emit directKeysChanged();
+    }
+}
+
 void SendspinPlayer::setBluetoothAudioActive(bool active, int syncOffsetMs)
 {
     const int effectiveOffset = active ? syncOffsetMs : 0;

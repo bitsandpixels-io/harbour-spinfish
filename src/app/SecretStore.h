@@ -54,6 +54,9 @@ public:
     /** @brief Deletes saved server URL and MA access token on logout. */
     void clearCredentials(BoolCallback callback);
 
+    /** @brief Deletes all stored secrets and the Sailfish Secrets collection. */
+    void clearAllSecrets(BoolCallback callback);
+
     /** @brief Ensures the collection exists and stores an encrypted binary secret (overwriting if needed). */
     void storeSecret(const QString &key, const QByteArray &value, BoolCallback callback);
 
@@ -66,6 +69,7 @@ public:
 private:
     void ensureCollection(BoolCallback callback);
     void storeSecretInternal(const QString &key, const QByteArray &value, bool retryAfterDelete, BoolCallback callback);
+    void deleteKnownKeys(BoolCallback callback);
     QString storagePluginName() const;
 
     std::unique_ptr<Sailfish::Secrets::SecretManager> m_manager;

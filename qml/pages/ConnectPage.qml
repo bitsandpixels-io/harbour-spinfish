@@ -107,11 +107,21 @@ Page {
         }
     }
 
+    RemorsePopup {
+        id: clearSecretsRemorse
+    }
+
     SilicaFlickable {
         anchors.fill: parent
         contentHeight: column.height + Theme.paddingLarge
 
         PullDownMenu {
+            MenuItem {
+                text: qsTr("Clear Stored Secrets")
+                onClicked: clearSecretsRemorse.execute(
+                               qsTr("Clearing all stored secrets"),
+                               function() { appController.clearStoredSecrets() })
+            }
             MenuItem {
                 text: appController.discovery.scanning
                       ? qsTr("Stop LAN Scan")

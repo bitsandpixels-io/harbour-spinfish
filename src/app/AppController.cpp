@@ -759,6 +759,55 @@ void AppController::clearTrustedCertificates()
     emit actionNotification(tr("Trusted TLS certificates cleared."));
 }
 
+void AppController::clearStoredSecrets()
+{
+    qCInfo(lcSpinfishApp) << "Clearing all previously stored secrets";
+    clearPendingSecrets();
+    m_tlsQueue.clear();
+    m_pendingTlsHostPort.clear();
+    m_pendingTlsFingerprint.clear();
+    m_pendingTlsSubject.clear();
+    m_pendingTlsErrorSummary.clear();
+    emit pendingTlsChanged();
+
+    m_sendspinPlayer->disconnectSession();
+    m_sendspinPlayer->clearDirectKeyState();
+    m_keepAlive->setActive(false);
+    m_maClient->disconnectFromServer();
+    m_playerModel->clear();
+    if (m_imageProvider) {
+        m_imageProvider->setServerConfig(QUrl(), QString());
+    }
+
+    m_settings->setServerUrl(QString());
+    if (!m_serverUrl.isEmpty()) {
+        m_serverUrl.clear();
+        emit serverInfoChanged();
+    }
+
+    if (m_connected) {
+        m_connected = false;
+        emit connectedChanged();
+    }
+    setBusy(false);
+    setStatusText(QString());
+    setErrorMessage(QString());
+
+    QPointer<AppController> guard(this);
+    m_secrets->clearAllSecrets([guard](bool ok, const QString &err) {
+        if (!guard) {
+            return;
+        }
+        if (ok) {
+            emit guard->actionNotification(tr("Stored secrets cleared."));
+        } else {
+            emit guard->actionNotification(
+                tr("Failed to clear stored secrets: %1").arg(err));
+        }
+    });
+    m_discovery->startDiscovery();
+}
+
 bool AppController::journalLoggingEnabled() const
 {
     return DebugLog::isJournalLoggingEnabled();

@@ -145,6 +145,9 @@ public:
     /** @brief Removes all user-pinned TLS certificate fingerprints. */
     Q_INVOKABLE void clearTrustedCertificates();
 
+    /** @brief Deletes all previously stored secrets (credentials + Sendspin keys/PSK) from Sailfish Secrets. */
+    Q_INVOKABLE void clearStoredSecrets();
+
     bool journalLoggingEnabled() const;
     void setJournalLoggingEnabled(bool enabled);
 

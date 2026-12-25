@@ -1,6 +1,9 @@
 #include "app/SecretStore.h"
 
+#include "app/DebugLog.h"
+
 #include <Secrets/createcollectionrequest.h>
+#include <Secrets/deletecollectionrequest.h>
 #include <Secrets/deletesecretrequest.h>
 #include <Secrets/request.h>
 #include <Secrets/result.h>
@@ -10,10 +13,12 @@
 #include <Secrets/storesecretrequest.h>
 
 #include <QPointer>
+#include <QStringList>
 
 namespace ma {
 
 using Sailfish::Secrets::CreateCollectionRequest;
+using Sailfish::Secrets::DeleteCollectionRequest;
 using Sailfish::Secrets::DeleteSecretRequest;
 using Sailfish::Secrets::Request;
 using Sailfish::Secrets::Result;
@@ -76,6 +81,7 @@ void SecretStore::ensureCollection(BoolCallback callback)
                          || res.errorCode() == Result::CollectionAlreadyExistsError);
         if (ok) {
             guard->m_collectionReady = true;
+            qCDebug(lcSpinfishSecrets) << "Collection ready:" << kCollectionName;
         }
         const QString errMsg = ok
                                    ? QString()
@@ -83,6 +89,9 @@ void SecretStore::ensureCollection(BoolCallback callback)
                                           ? tr("Failed to initialize Sailfish Secrets collection (%1)")
                                                 .arg(static_cast<int>(res.errorCode()))
                                           : res.errorMessage());
+        if (!ok) {
+            qCDebug(lcSpinfishSecrets) << "Collection init failed:" << errMsg;
+        }
         const QList<BoolCallback> callbacks = guard->m_pendingCollectionCallbacks;
         guard->m_pendingCollectionCallbacks.clear();
         for (const BoolCallback &cb : callbacks) {
@@ -136,6 +145,7 @@ void SecretStore::storeSecretInternal(const QString &key,
             return;
         }
         if (res.code() == Result::Succeeded) {
+            qCDebug(lcSpinfishSecrets) << "Stored secret key:" << key << "bytes:" << value.size();
             callback(true, QString());
             return;
         }
@@ -154,11 +164,13 @@ void SecretStore::storeSecretInternal(const QString &key,
             });
             return;
         }
-        callback(false, res.errorMessage().isEmpty()
-                            ? tr("Failed to store secret '%1' (%2)")
-                                  .arg(key)
-                                  .arg(static_cast<int>(res.errorCode()))
-                            : res.errorMessage());
+        const QString errMsg = res.errorMessage().isEmpty()
+                                   ? tr("Failed to store secret '%1' (%2)")
+                                         .arg(key)
+                                         .arg(static_cast<int>(res.errorCode()))
+                                   : res.errorMessage();
+        qCDebug(lcSpinfishSecrets) << "Failed to store secret key:" << key << errMsg;
+        callback(false, errMsg);
     });
     req->startRequest();
 }
@@ -182,6 +194,7 @@ void SecretStore::loadSecret(const QString &key, ReadCallback callback)
             return;
         }
         if (res.code() == Result::Succeeded) {
+            qCDebug(lcSpinfishSecrets) << "Loaded secret key:" << key << "bytes:" << data.size();
             callback(data, true, QString());
             return;
         }
@@ -189,14 +202,17 @@ void SecretStore::loadSecret(const QString &key, ReadCallback callback)
         if (res.errorCode() == Result::InvalidSecretError
             || res.errorCode() == Result::InvalidSecretIdentifierError
             || res.errorCode() == Result::InvalidCollectionError) {
+            qCDebug(lcSpinfishSecrets) << "Secret key not present:" << key;
             callback(QByteArray(), false, QString());
             return;
         }
-        callback(QByteArray(), false, res.errorMessage().isEmpty()
-                                          ? tr("Failed to load secret '%1' (%2)")
-                                                .arg(key)
-                                                .arg(static_cast<int>(res.errorCode()))
-                                          : res.errorMessage());
+        const QString errMsg = res.errorMessage().isEmpty()
+                                   ? tr("Failed to load secret '%1' (%2)")
+                                         .arg(key)
+                                         .arg(static_cast<int>(res.errorCode()))
+                                   : res.errorMessage();
+        qCDebug(lcSpinfishSecrets) << "Failed to load secret key:" << key << errMsg;
+        callback(QByteArray(), false, errMsg);
     });
     req->startRequest();
 }
@@ -222,14 +238,17 @@ void SecretStore::deleteSecret(const QString &key, BoolCallback callback)
             || res.errorCode() == Result::InvalidSecretError
             || res.errorCode() == Result::InvalidSecretIdentifierError
             || res.errorCode() == Result::InvalidCollectionError) {
+            qCDebug(lcSpinfishSecrets) << "Deleted secret key:" << key;
             callback(true, QString());
             return;
         }
-        callback(false, res.errorMessage().isEmpty()
-                            ? tr("Failed to delete secret '%1' (%2)")
-                                  .arg(key)
-                                  .arg(static_cast<int>(res.errorCode()))
-                            : res.errorMessage());
+        const QString errMsg = res.errorMessage().isEmpty()
+                                   ? tr("Failed to delete secret '%1' (%2)")
+                                         .arg(key)
+                                         .arg(static_cast<int>(res.errorCode()))
+                                   : res.errorMessage();
+        qCDebug(lcSpinfishSecrets) << "Failed to delete secret key:" << key << errMsg;
+        callback(false, errMsg);
     });
     req->startRequest();
 }
@@ -277,17 +296,111 @@ void SecretStore::saveCredentials(const QString &serverUrl, const QString &token
 
 void SecretStore::clearCredentials(BoolCallback callback)
 {
+    qCInfo(lcSpinfishSecrets) << "Clearing stored MA credentials";
     QPointer<SecretStore> guard(this);
     deleteSecret(QString::fromLatin1(kKeyAccessToken), [guard, callback](bool ok, const QString &err) {
         if (!guard) {
             return;
         }
         if (!ok) {
-            callback(false, err);
+            if (callback) {
+                callback(false, err);
+            }
             return;
         }
         guard->deleteSecret(QString::fromLatin1(kKeyServerUrl), callback);
     });
+}
+
+void SecretStore::deleteKnownKeys(BoolCallback callback)
+{
+    const QStringList keys = {
+        QString::fromLatin1(kKeyAccessToken),
+        QString::fromLatin1(kKeyServerUrl),
+        QString::fromLatin1(kKeySendspinPriv),
+        QString::fromLatin1(kKeySendspinPub),
+        QString::fromLatin1(kKeySendspinRemotePub),
+        QString::fromLatin1(kKeySendspinPsk)
+    };
+    struct State {
+        int remaining = 0;
+        bool allOk = true;
+        QString firstError;
+    };
+    auto state = std::make_shared<State>();
+    state->remaining = keys.size();
+    for (const QString &key : keys) {
+        deleteSecret(key, [state, callback](bool ok, const QString &err) {
+            if (!ok) {
+                state->allOk = false;
+                if (state->firstError.isEmpty()) {
+                    state->firstError = err;
+                }
+            }
+            if (--state->remaining == 0 && callback) {
+                callback(state->allOk, state->firstError);
+            }
+        });
+    }
+}
+
+void SecretStore::clearAllSecrets(BoolCallback callback)
+{
+    qCInfo(lcSpinfishSecrets) << "Clearing all stored secrets in collection" << kCollectionName;
+    auto runDelete = [this, callback]() {
+        m_collectionReady = false;
+
+        auto *req = new DeleteCollectionRequest(this);
+        req->setManager(m_manager.get());
+        req->setCollectionName(QString::fromLatin1(kCollectionName));
+        req->setStoragePluginName(storagePluginName());
+        req->setUserInteractionMode(SecretManager::SystemInteraction);
+
+        QPointer<SecretStore> guard(this);
+        connect(req, &Request::statusChanged, this, [guard, req, callback]() {
+            if (req->status() != Request::Finished) {
+                return;
+            }
+            const Result res = req->result();
+            req->deleteLater();
+            if (!guard) {
+                return;
+            }
+            const bool deleted = (res.code() == Result::Succeeded
+                                  || res.errorCode() == Result::InvalidCollectionError);
+            if (deleted) {
+                guard->m_collectionReady = false;
+                qCInfo(lcSpinfishSecrets) << "Cleared Sailfish Secrets collection" << kCollectionName;
+                if (callback) {
+                    callback(true, QString());
+                }
+                return;
+            }
+            // Fall back to deleting individual known keys if collection removal failed.
+            qCDebug(lcSpinfishSecrets) << "Collection delete returned" << static_cast<int>(res.errorCode())
+                                       << "- falling back to deleting individual keys";
+            guard->deleteKnownKeys([guard, callback](bool keysOk, const QString &keysErr) {
+                if (guard && keysOk) {
+                    guard->m_collectionReady = false;
+                }
+                if (callback) {
+                    callback(keysOk, keysErr);
+                }
+            });
+        });
+        req->startRequest();
+    };
+
+    if (m_creatingCollection) {
+        QPointer<SecretStore> guard(this);
+        m_pendingCollectionCallbacks.append([guard, runDelete](bool, const QString &) {
+            if (guard) {
+                runDelete();
+            }
+        });
+        return;
+    }
+    runDelete();
 }
 
 } // namespace ma
