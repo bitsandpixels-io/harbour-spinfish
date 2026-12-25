@@ -10,6 +10,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QUrl>
+#include <QVariantMap>
 
 #include <atomic>
 #include <memory>
@@ -142,6 +143,9 @@ public:
     /** @brief Resets cached Direct mode key status after clearing Sailfish Secrets. */
     void clearDirectKeyState();
 
+    /** @brief Returns a live snapshot of Sendspin, clock sync, buffer, and audio sink telemetry. */
+    QVariantMap diagnosticsInfo() const;
+
     /** @brief Parses a type-4 binary audio frame (supporting both 13-byte and legacy 9-byte headers). */
     static bool parseAudioBinaryFrame(const QByteArray &frame,
                                       qint64 &serverTimestampUsOut,
@@ -271,6 +275,9 @@ private:
     bool m_appActive = true;
     bool m_isOnline = true;
     bool m_pendingVolumeSync = false;
+    int m_reconnectCount = 0;
+    quint64 m_droppedDecoderFrames = 0;
+    quint64 m_decoderErrorCount = 0;
 };
 
 } // namespace ma

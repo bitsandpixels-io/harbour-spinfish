@@ -52,6 +52,7 @@ void ClockSyncFilter::reset()
     m_interceptUs = 0.0;
     m_slopeUsPerSec = 0.0;
     m_acceptedCount = 0;
+    m_rejectedCount = 0;
 }
 
 int64_t ClockSyncFilter::nowLocalUs() const
@@ -75,6 +76,7 @@ bool ClockSyncFilter::addSample(int64_t t1LocalUs,
     QWriteLocker locker(&m_lock);
     const int64_t rtt = (t4LocalUs - t1LocalUs) - (t3ServerUs - t2ServerUs);
     if (rtt < 0) {
+        ++m_rejectedCount;
         return false;
     }
 
@@ -85,6 +87,7 @@ bool ClockSyncFilter::addSample(int64_t t1LocalUs,
         // Reject RTT spikes > 2x median (with 2ms floor for very low-RTT LANs).
         const int64_t threshold = std::max<int64_t>(median * 2, 2000);
         if (rtt > threshold) {
+            ++m_rejectedCount;
             return false;
         }
     }
@@ -144,10 +147,41 @@ int ClockSyncFilter::sampleCount() const
     return m_acceptedCount;
 }
 
+int ClockSyncFilter::rejectedCount() const
+{
+    QReadLocker locker(&m_lock);
+    return m_rejectedCount;
+}
+
 int64_t ClockSyncFilter::lastRttUs() const
 {
     QReadLocker locker(&m_lock);
     return m_lastRttUs;
+}
+
+int64_t ClockSyncFilter::minRttUs() const
+{
+    QReadLocker locker(&m_lock);
+    if (m_rttWindow.isEmpty()) {
+        return 0;
+    }
+    return *std::min_element(m_rttWindow.cbegin(), m_rttWindow.cend());
+}
+
+int64_t ClockSyncFilter::medianRttUs() const
+{
+    QReadLocker locker(&m_lock);
+    if (m_rttWindow.isEmpty()) {
+        return 0;
+    }
+    QVector<int64_t> sorted = m_rttWindow;
+    std::sort(sorted.begin(), sorted.end());
+    return sorted.at(sorted.size() / 2);
+}
+
+bool ClockSyncFilter::usingBootTime() const
+{
+    return m_useBootTime;
 }
 
 int64_t ClockSyncFilter::offsetUs() const

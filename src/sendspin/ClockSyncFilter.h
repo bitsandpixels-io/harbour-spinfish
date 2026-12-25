@@ -38,9 +38,13 @@ public:
 
     bool isSynchronized() const;
     int sampleCount() const;
+    int rejectedCount() const;
     int64_t lastRttUs() const;
+    int64_t minRttUs() const;
+    int64_t medianRttUs() const;
     int64_t offsetUs() const;
     double driftPpm() const;
+    bool usingBootTime() const;
 
     /** @brief Maps a Sendspin server timestamp (us) into the local monotonic clock domain. */
     int64_t serverToLocalUs(int64_t serverTsUs) const;
@@ -67,6 +71,7 @@ private:
     double m_interceptUs = 0.0; // offset at m_originLocalUs
     double m_slopeUsPerSec = 0.0;
     int m_acceptedCount = 0;
+    int m_rejectedCount = 0;
 };
 
 } // namespace ma

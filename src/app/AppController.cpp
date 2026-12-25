@@ -1,5 +1,6 @@
 #include "app/AppController.h"
 
+#include "AppVersion.h"
 #include "app/DebugLog.h"
 #include "app/SecretStore.h"
 #include "app/SettingsStore.h"
@@ -20,12 +21,14 @@
 #include "transport/WebRtcUtils.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QGuiApplication>
 #include <QHostAddress>
 #include <QJsonObject>
 #include <QNetworkConfigurationManager>
 #include <QPointer>
 #include <QRunnable>
+#include <QStringList>
 #include <QThreadPool>
 #include <QUrl>
 
@@ -822,9 +825,318 @@ void AppController::setJournalLoggingEnabled(bool enabled)
     if (current != enabled) {
         DebugLog::setJournalLoggingEnabled(enabled);
         emit journalLoggingEnabledChanged();
-        emit actionNotification(enabled ? tr("Live journal debug logging enabled.")
-                                      : tr("Live journal debug logging disabled."));
     }
+}
+
+QVariantMap AppController::diagnostics() const
+{
+    return m_diagnostics;
+}
+
+void AppController::refreshDiagnostics()
+{
+    QVariantMap diag;
+
+    const bool online = m_netConfig ? m_netConfig->isOnline() : true;
+    const bool isWebRtc = m_transportRouter && m_transportRouter->isWebRtcActive();
+    const QString apiState = m_maClient ? m_maClient->stateLabel() : QStringLiteral("Unknown");
+    const int lastRpcMs = m_maClient ? m_maClient->lastRpcLatencyMs() : -1;
+    const int avgRpcMs = m_maClient ? m_maClient->avgRpcLatencyMs() : -1;
+    const quint64 rpcTimeouts = m_maClient ? m_maClient->totalCommandTimeouts() : 0;
+    const quint64 rpcErrors = m_maClient ? m_maClient->totalCommandErrors() : 0;
+
+    QString transportType = QStringLiteral("Disconnected");
+    if (m_maClient && m_maClient->state() != MaClient::ClientState::Disconnected) {
+        if (isWebRtc) {
+            transportType = QStringLiteral("WebRTC");
+        } else {
+            const QString scheme = m_maClient->serverBaseUrl().scheme().toLower();
+            transportType = (scheme == QLatin1String("https") || scheme == QLatin1String("wss"))
+                                ? QStringLiteral("WSS (TLS)")
+                                : QStringLiteral("WS (Direct)");
+        }
+    }
+
+    QString lastError = m_errorMessage;
+    if (lastError.isEmpty() && m_maClient && !m_maClient->lastError().isEmpty()) {
+        lastError = m_maClient->lastError();
+    }
+    if (lastError.isEmpty() && !isWebRtc && m_wsTransport && !m_wsTransport->lastErrorString().isEmpty()) {
+        lastError = m_wsTransport->lastErrorString();
+    }
+
+    diag.insert(QStringLiteral("online"), online);
+    diag.insert(QStringLiteral("connected"), m_connected);
+    diag.insert(QStringLiteral("transportType"), transportType);
+    diag.insert(QStringLiteral("serverUrl"), m_serverUrl);
+    diag.insert(QStringLiteral("serverVersion"), serverVersion());
+    diag.insert(QStringLiteral("schemaVersion"), schemaVersion());
+    diag.insert(QStringLiteral("serverId"), serverId());
+    diag.insert(QStringLiteral("apiState"), apiState);
+    diag.insert(QStringLiteral("lastRpcLatencyMs"), lastRpcMs);
+    diag.insert(QStringLiteral("avgRpcLatencyMs"), avgRpcMs);
+    diag.insert(QStringLiteral("pendingRpcCalls"), m_maClient ? m_maClient->pendingCallCount() : 0);
+    diag.insert(QStringLiteral("totalRpcCalls"), static_cast<qulonglong>(m_maClient ? m_maClient->totalCommandsSent() : 0));
+    diag.insert(QStringLiteral("rpcTimeouts"), static_cast<qulonglong>(rpcTimeouts));
+    diag.insert(QStringLiteral("rpcErrors"), static_cast<qulonglong>(rpcErrors));
+    diag.insert(QStringLiteral("wsReconnects"), m_wsTransport ? m_wsTransport->reconnectCount() : 0);
+    diag.insert(QStringLiteral("lastError"), lastError);
+
+    const QVariantMap webrtc = m_webrtcSession ? m_webrtcSession->diagnosticsInfo() : QVariantMap();
+    diag.insert(QStringLiteral("webrtcActive"), webrtc.value(QStringLiteral("active"), false));
+    diag.insert(QStringLiteral("remoteId"), webrtc.value(QStringLiteral("remoteId")).toString());
+    diag.insert(QStringLiteral("signalingUrl"), webrtc.value(QStringLiteral("signalingUrl")).toString());
+    diag.insert(QStringLiteral("signalingState"), webrtc.value(QStringLiteral("signalingState"), QStringLiteral("Disconnected")));
+    diag.insert(QStringLiteral("peerState"), webrtc.value(QStringLiteral("peerState"), QStringLiteral("None")));
+    diag.insert(QStringLiteral("iceState"), webrtc.value(QStringLiteral("iceState"), QStringLiteral("None")));
+    diag.insert(QStringLiteral("gatheringState"), webrtc.value(QStringLiteral("gatheringState"), QStringLiteral("None")));
+    diag.insert(QStringLiteral("candidatePair"), webrtc.value(QStringLiteral("candidatePair")).toString());
+    diag.insert(QStringLiteral("webrtcRttMs"), webrtc.value(QStringLiteral("rttMs"), -1));
+    diag.insert(QStringLiteral("webrtcBytesSent"), webrtc.value(QStringLiteral("bytesSent"), 0));
+    diag.insert(QStringLiteral("webrtcBytesReceived"), webrtc.value(QStringLiteral("bytesReceived"), 0));
+    diag.insert(QStringLiteral("apiChannelOpen"), webrtc.value(QStringLiteral("apiChannelOpen"), false));
+    diag.insert(QStringLiteral("httpProxyChannelOpen"), webrtc.value(QStringLiteral("httpProxyChannelOpen"), false));
+    diag.insert(QStringLiteral("sendspinChannelOpen"), webrtc.value(QStringLiteral("sendspinChannelOpen"), false));
+    diag.insert(QStringLiteral("webrtcReconnects"), webrtc.value(QStringLiteral("reconnectCount"), 0));
+    if (lastError.isEmpty() && !webrtc.value(QStringLiteral("lastError")).toString().isEmpty()) {
+        diag.insert(QStringLiteral("lastError"), webrtc.value(QStringLiteral("lastError")).toString());
+    }
+
+    const QVariantMap sp = m_sendspinPlayer ? m_sendspinPlayer->diagnosticsInfo() : QVariantMap();
+    const bool spEnabled = sp.value(QStringLiteral("enabled"), false).toBool();
+    const bool spConnected = sp.value(QStringLiteral("connected"), false).toBool();
+    const bool clockSynced = sp.value(QStringLiteral("clockSynchronized"), false).toBool();
+    const int clockRttMs = sp.value(QStringLiteral("clockRttMs"), 0).toInt();
+    const int bufferedMs = sp.value(QStringLiteral("bufferedMs"), 0).toInt();
+    const double jitterDriftMs = sp.value(QStringLiteral("jitterDriftMs"), 0.0).toDouble();
+    const qulonglong underruns = sp.value(QStringLiteral("underruns"), 0).toULongLong();
+    const qulonglong hardResyncs = sp.value(QStringLiteral("hardResyncs"), 0).toULongLong();
+
+    diag.insert(QStringLiteral("sendspinEnabled"), spEnabled);
+    diag.insert(QStringLiteral("sendspinConnected"), spConnected);
+    diag.insert(QStringLiteral("sendspinPlaying"), sp.value(QStringLiteral("playing"), false));
+    diag.insert(QStringLiteral("streamActive"), sp.value(QStringLiteral("streamActive"), false));
+    diag.insert(QStringLiteral("sendspinStatus"), sp.value(QStringLiteral("statusText")).toString());
+    diag.insert(QStringLiteral("sendspinMode"), sp.value(QStringLiteral("modeLabel")).toString());
+    diag.insert(QStringLiteral("sendspinEndpoint"), sp.value(QStringLiteral("endpointUrl")).toString());
+    diag.insert(QStringLiteral("codecBadge"), sp.value(QStringLiteral("codecBadge")).toString());
+    diag.insert(QStringLiteral("headerFormat"), sp.value(QStringLiteral("headerFormat")).toString());
+    diag.insert(QStringLiteral("sendspinReconnects"), sp.value(QStringLiteral("reconnectCount"), 0));
+    diag.insert(QStringLiteral("unansweredPings"), sp.value(QStringLiteral("unansweredPings"), 0));
+
+    diag.insert(QStringLiteral("clockSynchronized"), clockSynced);
+    diag.insert(QStringLiteral("clockSource"), sp.value(QStringLiteral("clockSource")).toString());
+    diag.insert(QStringLiteral("clockRttMs"), clockRttMs);
+    diag.insert(QStringLiteral("clockMinRttMs"), sp.value(QStringLiteral("clockMinRttMs"), 0));
+    diag.insert(QStringLiteral("clockMedianRttMs"), sp.value(QStringLiteral("clockMedianRttMs"), 0));
+    diag.insert(QStringLiteral("clockOffsetMs"), sp.value(QStringLiteral("clockOffsetMs"), 0));
+    diag.insert(QStringLiteral("clockDriftPpm"), sp.value(QStringLiteral("clockDriftPpm"), 0.0));
+    diag.insert(QStringLiteral("clockSamples"), sp.value(QStringLiteral("clockSamples"), 0));
+    diag.insert(QStringLiteral("clockRejectedSamples"), sp.value(QStringLiteral("clockRejectedSamples"), 0));
+
+    diag.insert(QStringLiteral("bufferedMs"), bufferedMs);
+    diag.insert(QStringLiteral("targetBufferMs"), sp.value(QStringLiteral("targetBufferMs"), 250));
+    diag.insert(QStringLiteral("btSyncOffsetMs"), sp.value(QStringLiteral("btSyncOffsetMs"), 0));
+    diag.insert(QStringLiteral("totalPlayoutDelayMs"), sp.value(QStringLiteral("totalPlayoutDelayMs"), 250));
+    diag.insert(QStringLiteral("bufferFillPercent"), sp.value(QStringLiteral("bufferFillPercent"), 0));
+    diag.insert(QStringLiteral("bufferedBytes"), sp.value(QStringLiteral("bufferedBytes"), 0));
+    diag.insert(QStringLiteral("bufferCapacityBytes"), sp.value(QStringLiteral("bufferCapacityBytes"), 0));
+    diag.insert(QStringLiteral("jitterDriftMs"), jitterDriftMs);
+    diag.insert(QStringLiteral("underruns"), underruns);
+    diag.insert(QStringLiteral("slipCorrections"), sp.value(QStringLiteral("slipCorrections"), 0));
+    diag.insert(QStringLiteral("hardResyncs"), hardResyncs);
+    diag.insert(QStringLiteral("decoderQueueDepth"), sp.value(QStringLiteral("decoderQueueDepth"), 0));
+    diag.insert(QStringLiteral("decoderQueueMax"), sp.value(QStringLiteral("decoderQueueMax"), 64));
+    diag.insert(QStringLiteral("droppedDecoderFrames"), sp.value(QStringLiteral("droppedDecoderFrames"), 0));
+    diag.insert(QStringLiteral("decoderErrors"), sp.value(QStringLiteral("decoderErrors"), 0));
+
+    diag.insert(QStringLiteral("audioSinkState"), sp.value(QStringLiteral("audioSinkState"), QStringLiteral("Stopped")));
+    diag.insert(QStringLiteral("supports32Bit"), sp.value(QStringLiteral("supports32Bit"), false));
+    diag.insert(QStringLiteral("audioNeedsRecovery"), sp.value(QStringLiteral("audioNeedsRecovery"), false));
+    diag.insert(QStringLiteral("audioSinkLatencyMs"), sp.value(QStringLiteral("audioSinkLatencyMs"), 0));
+    diag.insert(QStringLiteral("audioOutputBits"), sp.value(QStringLiteral("audioOutputBits"), 0));
+    diag.insert(QStringLiteral("audioDeviceBufferBytes"), sp.value(QStringLiteral("audioDeviceBufferBytes"), 0));
+    diag.insert(QStringLiteral("audioDevicePeriodBytes"), sp.value(QStringLiteral("audioDevicePeriodBytes"), 0));
+
+    diag.insert(QStringLiteral("btAvailable"), m_bluetoothMonitor ? m_bluetoothMonitor->available() : false);
+    diag.insert(QStringLiteral("btAddress"), m_bluetoothMonitor ? m_bluetoothMonitor->address() : QString());
+    diag.insert(QStringLiteral("keepAliveActive"), m_keepAlive ? m_keepAlive->active() : false);
+    diag.insert(QStringLiteral("hasDirectKey"), m_sendspinPlayer ? !m_sendspinPlayer->localPublicKeyBase64().isEmpty() : false);
+    diag.insert(QStringLiteral("hasDirectPairing"), m_sendspinPlayer ? m_sendspinPlayer->hasDirectPairing() : false);
+    diag.insert(QStringLiteral("appVersion"), QStringLiteral(APP_VERSION));
+    diag.insert(QStringLiteral("journalLoggingEnabled"), DebugLog::isJournalLoggingEnabled());
+    diag.insert(QStringLiteral("timestamp"), QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+
+    QString healthStatus;
+    QString healthSummary;
+    if (!online) {
+        healthStatus = QStringLiteral("Offline");
+        healthSummary = tr("Device network is offline");
+    } else if (!m_connected) {
+        healthStatus = QStringLiteral("Disconnected");
+        healthSummary = tr("MA API %1").arg(apiState);
+    } else if (spEnabled) {
+        if (!spConnected) {
+            healthStatus = QStringLiteral("Degraded");
+            healthSummary = tr("Sendspin disconnected (%1)").arg(sp.value(QStringLiteral("statusText")).toString());
+        } else if (!clockSynced) {
+            healthStatus = QStringLiteral("Syncing");
+            healthSummary = tr("Synchronizing Sendspin clock...");
+        } else if (underruns >= 3 || clockRttMs > 400 || rpcTimeouts > 0) {
+            healthStatus = QStringLiteral("Degraded");
+            healthSummary = tr("RTT %1 ms • Underruns %2 • Timeouts %3")
+                                .arg(clockRttMs)
+                                .arg(underruns)
+                                .arg(rpcTimeouts);
+        } else if (underruns > 0 || hardResyncs > 0 || clockRttMs > 200 || qAbs(jitterDriftMs) > 25.0) {
+            healthStatus = QStringLiteral("Fair");
+            healthSummary = tr("RTT %1 ms • Drift %2 ms • Resyncs %3")
+                                .arg(clockRttMs)
+                                .arg(QString::number(jitterDriftMs, 'f', 1))
+                                .arg(hardResyncs);
+        } else {
+            healthStatus = QStringLiteral("Good");
+            healthSummary = tr("Clock RTT %1 ms • Buffer %2 ms")
+                                .arg(clockRttMs)
+                                .arg(bufferedMs);
+        }
+    } else if (rpcTimeouts > 0 || (avgRpcMs > 500)) {
+        healthStatus = QStringLiteral("Fair");
+        healthSummary = tr("Remote control • Avg RPC %1 ms").arg(avgRpcMs >= 0 ? avgRpcMs : 0);
+    } else {
+        healthStatus = QStringLiteral("Good");
+        healthSummary = tr("Remote control • Avg RPC %1 ms").arg(avgRpcMs >= 0 ? avgRpcMs : 0);
+    }
+
+    diag.insert(QStringLiteral("healthStatus"), healthStatus);
+    diag.insert(QStringLiteral("healthSummary"), healthSummary);
+
+    m_diagnostics = diag;
+    emit diagnosticsChanged();
+}
+
+QString AppController::formatDiagnosticsReport() const
+{
+    QVariantMap d = m_diagnostics;
+    if (d.isEmpty()) {
+        const_cast<AppController *>(this)->refreshDiagnostics();
+        d = m_diagnostics;
+    }
+
+    QStringList lines;
+    lines << QStringLiteral("Spinfish %1 Diagnostics (%2)")
+                 .arg(d.value(QStringLiteral("appVersion")).toString(),
+                      d.value(QStringLiteral("timestamp")).toString());
+    lines << QStringLiteral("Health: %1 (%2)")
+                 .arg(d.value(QStringLiteral("healthStatus")).toString(),
+                      d.value(QStringLiteral("healthSummary")).toString());
+    lines << QStringLiteral("Network: online=%1 transport=%2 server=%3 ver=%4 (schema v%5)")
+                 .arg(d.value(QStringLiteral("online")).toBool() ? QStringLiteral("yes") : QStringLiteral("no"),
+                      d.value(QStringLiteral("transportType")).toString(),
+                      d.value(QStringLiteral("serverUrl")).toString(),
+                      d.value(QStringLiteral("serverVersion")).toString(),
+                      QString::number(d.value(QStringLiteral("schemaVersion")).toInt()));
+    lines << QStringLiteral("MA API: state=%1 rpcLast=%2ms rpcAvg=%3ms pending=%4 sent=%5 timeouts=%6 errors=%7 wsReconnects=%8")
+                 .arg(d.value(QStringLiteral("apiState")).toString(),
+                      QString::number(d.value(QStringLiteral("lastRpcLatencyMs")).toInt()),
+                      QString::number(d.value(QStringLiteral("avgRpcLatencyMs")).toInt()),
+                      QString::number(d.value(QStringLiteral("pendingRpcCalls")).toInt()),
+                      QString::number(d.value(QStringLiteral("totalRpcCalls")).toULongLong()),
+                      QString::number(d.value(QStringLiteral("rpcTimeouts")).toULongLong()),
+                      QString::number(d.value(QStringLiteral("rpcErrors")).toULongLong()),
+                      QString::number(d.value(QStringLiteral("wsReconnects")).toInt()));
+
+    if (d.value(QStringLiteral("webrtcActive")).toBool()
+        || isWebRtcUrl(d.value(QStringLiteral("serverUrl")).toString())) {
+        const QString webrtcBase = QStringLiteral("WebRTC: sig=%1 peer=%2 ice=%3 pair=%4 rtt=%5ms tx=%6 rx=%7")
+                                       .arg(d.value(QStringLiteral("signalingState")).toString(),
+                                            d.value(QStringLiteral("peerState")).toString(),
+                                            d.value(QStringLiteral("iceState")).toString(),
+                                            d.value(QStringLiteral("candidatePair")).toString(),
+                                            QString::number(d.value(QStringLiteral("webrtcRttMs")).toInt()),
+                                            QString::number(d.value(QStringLiteral("webrtcBytesSent")).toULongLong()),
+                                            QString::number(d.value(QStringLiteral("webrtcBytesReceived")).toULongLong()));
+        const QString webrtcCh = QStringLiteral(" channels(api=%1,proxy=%2,sp=%3)")
+                                     .arg(d.value(QStringLiteral("apiChannelOpen")).toBool() ? QStringLiteral("1") : QStringLiteral("0"),
+                                          d.value(QStringLiteral("httpProxyChannelOpen")).toBool() ? QStringLiteral("1") : QStringLiteral("0"),
+                                          d.value(QStringLiteral("sendspinChannelOpen")).toBool() ? QStringLiteral("1") : QStringLiteral("0"));
+        lines << (webrtcBase + webrtcCh);
+    }
+
+    lines << QStringLiteral("Sendspin: enabled=%1 connected=%2 playing=%3 mode=%4 status=%5 codec=%6 hdr=%7 reconnects=%8")
+                 .arg(d.value(QStringLiteral("sendspinEnabled")).toBool() ? QStringLiteral("1") : QStringLiteral("0"),
+                      d.value(QStringLiteral("sendspinConnected")).toBool() ? QStringLiteral("1") : QStringLiteral("0"),
+                      d.value(QStringLiteral("sendspinPlaying")).toBool() ? QStringLiteral("1") : QStringLiteral("0"),
+                      d.value(QStringLiteral("sendspinMode")).toString(),
+                      d.value(QStringLiteral("sendspinStatus")).toString(),
+                      d.value(QStringLiteral("codecBadge")).toString(),
+                      d.value(QStringLiteral("headerFormat")).toString(),
+                      QString::number(d.value(QStringLiteral("sendspinReconnects")).toInt()));
+
+    lines << QStringLiteral("ClockSync: synced=%1 src=%2 rtt=%3ms(min=%4,med=%5) offset=%6ms drift=%7ppm samples=%8 rejected=%9")
+                 .arg(d.value(QStringLiteral("clockSynchronized")).toBool() ? QStringLiteral("1") : QStringLiteral("0"),
+                      d.value(QStringLiteral("clockSource")).toString(),
+                      QString::number(d.value(QStringLiteral("clockRttMs")).toInt()),
+                      QString::number(d.value(QStringLiteral("clockMinRttMs")).toInt()),
+                      QString::number(d.value(QStringLiteral("clockMedianRttMs")).toInt()),
+                      QString::number(d.value(QStringLiteral("clockOffsetMs")).toInt()),
+                      QString::number(d.value(QStringLiteral("clockDriftPpm")).toDouble(), 'f', 2),
+                      QString::number(d.value(QStringLiteral("clockSamples")).toInt()),
+                      QString::number(d.value(QStringLiteral("clockRejectedSamples")).toInt()));
+
+    const QString bufPart = QStringLiteral("BufferHealth: buf=%1/%2ms(+bt %3ms=%4ms) fill=%5% drift=%6ms underruns=%7 slips=%8 resyncs=%9")
+                                .arg(QString::number(d.value(QStringLiteral("bufferedMs")).toInt()),
+                                     QString::number(d.value(QStringLiteral("targetBufferMs")).toInt()),
+                                     QString::number(d.value(QStringLiteral("btSyncOffsetMs")).toInt()),
+                                     QString::number(d.value(QStringLiteral("totalPlayoutDelayMs")).toInt()),
+                                     QString::number(d.value(QStringLiteral("bufferFillPercent")).toInt()),
+                                     QString::number(d.value(QStringLiteral("jitterDriftMs")).toDouble(), 'f', 1),
+                                     QString::number(d.value(QStringLiteral("underruns")).toULongLong()),
+                                     QString::number(d.value(QStringLiteral("slipCorrections")).toULongLong()),
+                                     QString::number(d.value(QStringLiteral("hardResyncs")).toULongLong()));
+    const QString decPart = QStringLiteral(" decQ=%1/%2 drops=%3 decErr=%4")
+                                .arg(QString::number(d.value(QStringLiteral("decoderQueueDepth")).toInt()),
+                                     QString::number(d.value(QStringLiteral("decoderQueueMax")).toInt()),
+                                     QString::number(d.value(QStringLiteral("droppedDecoderFrames")).toULongLong()),
+                                     QString::number(d.value(QStringLiteral("decoderErrors")).toULongLong()));
+    lines << (bufPart + decPart);
+
+    lines << QStringLiteral("AudioSink: state=%1 outBits=%2 32bitCap=%3 sinkLat=%4ms devBuf=%5B period=%6B bt=%7 keepAlive=%8")
+                 .arg(d.value(QStringLiteral("audioSinkState")).toString(),
+                      QString::number(d.value(QStringLiteral("audioOutputBits")).toInt()),
+                      d.value(QStringLiteral("supports32Bit")).toBool() ? QStringLiteral("1") : QStringLiteral("0"),
+                      QString::number(d.value(QStringLiteral("audioSinkLatencyMs")).toInt()),
+                      QString::number(d.value(QStringLiteral("audioDeviceBufferBytes")).toInt()),
+                      QString::number(d.value(QStringLiteral("audioDevicePeriodBytes")).toInt()),
+                      d.value(QStringLiteral("btAvailable")).toBool() ? d.value(QStringLiteral("btAddress")).toString() : QStringLiteral("none"),
+                      d.value(QStringLiteral("keepAliveActive")).toBool() ? QStringLiteral("1") : QStringLiteral("0"));
+
+    const QString lastErr = d.value(QStringLiteral("lastError")).toString();
+    if (!lastErr.isEmpty()) {
+        lines << QStringLiteral("LastError: %1").arg(lastErr);
+    }
+
+    const QString logs = DebugLog::recentLogsText(80);
+    if (!logs.isEmpty()) {
+        lines << QStringLiteral("--- Recent Logs ---");
+        lines << logs;
+    }
+
+    return lines.join(QLatin1Char('\n'));
+}
+
+void AppController::logDiagnosticsSnapshot()
+{
+    refreshDiagnostics();
+    const QString report = formatDiagnosticsReport();
+    const QStringList reportLines = report.split(QLatin1Char('\n'));
+    for (const QString &line : reportLines) {
+        if (line == QLatin1String("--- Recent Logs ---")) {
+            break;
+        }
+        qCInfo(lcSpinfishApp).noquote() << line;
+    }
+    emit actionNotification(tr("Diagnostics snapshot written to journal."));
 }
 
 QString AppController::recentDebugLogs() const

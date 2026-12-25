@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QString>
 #include <QUrl>
+#include <QVariantMap>
 
 #include <memory>
 
@@ -64,6 +65,7 @@ class AppController : public QObject
     Q_PROPERTY(QString pendingTlsErrorSummary READ pendingTlsErrorSummary NOTIFY pendingTlsChanged)
     Q_PROPERTY(qint64 artworkCacheBytes READ artworkCacheBytes NOTIFY artworkCacheBytesChanged)
     Q_PROPERTY(bool journalLoggingEnabled READ journalLoggingEnabled WRITE setJournalLoggingEnabled NOTIFY journalLoggingEnabledChanged)
+    Q_PROPERTY(QVariantMap diagnostics READ diagnostics NOTIFY diagnosticsChanged)
 
 public:
     explicit AppController(QObject *parent = nullptr);
@@ -151,6 +153,17 @@ public:
     bool journalLoggingEnabled() const;
     void setJournalLoggingEnabled(bool enabled);
 
+    QVariantMap diagnostics() const;
+
+    /** @brief Refreshes live connection, WebRTC, Sendspin, buffer, and audio diagnostics. */
+    Q_INVOKABLE void refreshDiagnostics();
+
+    /** @brief Formats the current diagnostics snapshot and recent log tail into plain text. */
+    Q_INVOKABLE QString formatDiagnosticsReport() const;
+
+    /** @brief Emits a structured diagnostics summary directly to the system journal. */
+    Q_INVOKABLE void logDiagnosticsSnapshot();
+
     /** @brief Returns recent log lines captured from the live debug logger. */
     Q_INVOKABLE QString recentDebugLogs() const;
 
@@ -194,6 +207,7 @@ signals:
     void artworkCacheBytesChanged();
     void signalingUrlChanged();
     void journalLoggingEnabledChanged();
+    void diagnosticsChanged();
 
 private slots:
     void onClientStateChanged();
@@ -247,6 +261,7 @@ private:
     };
     QList<PendingTlsPrompt> m_tlsQueue;
     qint64 m_cachedArtworkBytes = 0;
+    QVariantMap m_diagnostics;
 
     QString m_pendingTlsHostPort;
     QString m_pendingTlsFingerprint;

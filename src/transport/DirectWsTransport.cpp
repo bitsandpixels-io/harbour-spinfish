@@ -1,5 +1,6 @@
 #include "transport/DirectWsTransport.h"
 
+#include "app/DebugLog.h"
 #include "app/SettingsStore.h"
 #include "transport/TlsUtils.h"
 
@@ -47,6 +48,21 @@ IMaTransport::ConnectionState DirectWsTransport::state() const
     return m_state;
 }
 
+int DirectWsTransport::reconnectCount() const
+{
+    return m_reconnectCount;
+}
+
+QString DirectWsTransport::lastErrorString() const
+{
+    return m_lastErrorString;
+}
+
+QUrl DirectWsTransport::endpointUrl() const
+{
+    return m_wsUrl;
+}
+
 void DirectWsTransport::connectToServer(const QUrl &wsUrl)
 {
     m_reconnectTimer.stop();
@@ -54,14 +70,18 @@ void DirectWsTransport::connectToServer(const QUrl &wsUrl)
     m_shouldBeConnected = wsUrl.isValid();
     m_reconnectHalted = false;
     m_tlsRejected = false;
+    m_reconnectCount = 0;
+    m_lastErrorString.clear();
     resetBackoff();
 
     if (!m_shouldBeConnected) {
-        emit transportError(tr("Invalid WebSocket URL"));
+        m_lastErrorString = tr("Invalid WebSocket URL");
+        emit transportError(m_lastErrorString);
         setState(ConnectionState::Disconnected);
         return;
     }
 
+    qCDebug(lcSpinfishTransport) << "DirectWs connecting to" << wsUrl.toString(QUrl::RemoveUserInfo);
     openSocket();
 }
 
@@ -117,6 +137,8 @@ void DirectWsTransport::openSocket()
 
 void DirectWsTransport::onConnected()
 {
+    qCDebug(lcSpinfishTransport) << "DirectWs connected:" << m_wsUrl.host() << m_wsUrl.port();
+    m_lastErrorString.clear();
     resetBackoff();
     setState(ConnectionState::Connected);
     emit connected();
@@ -125,6 +147,7 @@ void DirectWsTransport::onConnected()
 void DirectWsTransport::onDisconnected()
 {
     const QString reason = m_socket ? m_socket->closeReason() : QString();
+    qCDebug(lcSpinfishTransport) << "DirectWs disconnected:" << reason;
     setState(ConnectionState::Disconnected);
     emit disconnected(reason);
 
@@ -152,6 +175,8 @@ void DirectWsTransport::onSocketError(QAbstractSocket::SocketError error)
         return;
     }
     const QString msg = m_socket ? m_socket->errorString() : tr("WebSocket error");
+    m_lastErrorString = msg;
+    qCDebug(lcSpinfishTransport) << "DirectWs socket error:" << msg;
     emit transportError(msg);
     if (m_socket && m_socket->state() == QAbstractSocket::UnconnectedState) {
         setState(ConnectionState::Disconnected);
@@ -197,6 +222,8 @@ void DirectWsTransport::onReconnectTimer()
         return;
     }
     if (m_state == ConnectionState::Disconnected) {
+        ++m_reconnectCount;
+        qCDebug(lcSpinfishTransport) << "DirectWs reconnect attempt #" << m_reconnectCount;
         openSocket();
     }
 }

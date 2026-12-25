@@ -1,5 +1,6 @@
 #include "transport/WebRtcSession.h"
 
+#include "app/DebugLog.h"
 #include "app/SettingsStore.h"
 #include "transport/TlsUtils.h"
 
@@ -158,6 +159,122 @@ bool WebRtcSession::isSendspinChannelOpen() const
     return m_sendspinChannel && m_sendspinChannel->isOpen();
 }
 
+namespace {
+QString peerStateToString(rtc::PeerConnection::State s)
+{
+    switch (s) {
+    case rtc::PeerConnection::State::New: return QStringLiteral("New");
+    case rtc::PeerConnection::State::Connecting: return QStringLiteral("Connecting");
+    case rtc::PeerConnection::State::Connected: return QStringLiteral("Connected");
+    case rtc::PeerConnection::State::Disconnected: return QStringLiteral("Disconnected");
+    case rtc::PeerConnection::State::Failed: return QStringLiteral("Failed");
+    case rtc::PeerConnection::State::Closed: return QStringLiteral("Closed");
+    }
+    return QStringLiteral("Unknown");
+}
+
+QString iceStateToString(rtc::PeerConnection::IceState s)
+{
+    switch (s) {
+    case rtc::PeerConnection::IceState::New: return QStringLiteral("New");
+    case rtc::PeerConnection::IceState::Checking: return QStringLiteral("Checking");
+    case rtc::PeerConnection::IceState::Connected: return QStringLiteral("Connected");
+    case rtc::PeerConnection::IceState::Completed: return QStringLiteral("Completed");
+    case rtc::PeerConnection::IceState::Failed: return QStringLiteral("Failed");
+    case rtc::PeerConnection::IceState::Disconnected: return QStringLiteral("Disconnected");
+    case rtc::PeerConnection::IceState::Closed: return QStringLiteral("Closed");
+    }
+    return QStringLiteral("Unknown");
+}
+
+QString gatheringStateToString(rtc::PeerConnection::GatheringState s)
+{
+    switch (s) {
+    case rtc::PeerConnection::GatheringState::New: return QStringLiteral("New");
+    case rtc::PeerConnection::GatheringState::InProgress: return QStringLiteral("InProgress");
+    case rtc::PeerConnection::GatheringState::Complete: return QStringLiteral("Complete");
+    }
+    return QStringLiteral("Unknown");
+}
+
+QString candidateTypeToString(rtc::Candidate::Type t)
+{
+    switch (t) {
+    case rtc::Candidate::Type::Host: return QStringLiteral("host");
+    case rtc::Candidate::Type::ServerReflexive: return QStringLiteral("srflx");
+    case rtc::Candidate::Type::PeerReflexive: return QStringLiteral("prflx");
+    case rtc::Candidate::Type::Relayed: return QStringLiteral("relay");
+    case rtc::Candidate::Type::Unknown:
+    default: return QStringLiteral("unknown");
+    }
+}
+} // namespace
+
+QVariantMap WebRtcSession::diagnosticsInfo() const
+{
+    QVariantMap info;
+    info.insert(QStringLiteral("active"), m_pc != nullptr);
+    info.insert(QStringLiteral("remoteId"), m_remoteId);
+    info.insert(QStringLiteral("signalingUrl"), signalingUrl().toString());
+
+    QString sigState = QStringLiteral("Disconnected");
+    if (m_signalingWs) {
+        switch (m_signalingWs->state()) {
+        case QAbstractSocket::ConnectedState:
+            sigState = QStringLiteral("Connected");
+            break;
+        case QAbstractSocket::ConnectingState:
+        case QAbstractSocket::HostLookupState:
+            sigState = QStringLiteral("Connecting");
+            break;
+        case QAbstractSocket::ClosingState:
+            sigState = QStringLiteral("Closing");
+            break;
+        default:
+            break;
+        }
+    }
+    info.insert(QStringLiteral("signalingState"), sigState);
+    info.insert(QStringLiteral("apiChannelOpen"), m_apiChannel && m_apiChannel->isOpen());
+    info.insert(QStringLiteral("httpProxyChannelOpen"), m_httpProxyChannel && m_httpProxyChannel->isOpen());
+    info.insert(QStringLiteral("sendspinChannelOpen"), m_sendspinChannel && m_sendspinChannel->isOpen());
+    info.insert(QStringLiteral("reconnectCount"), m_reconnectCount);
+    info.insert(QStringLiteral("lastError"), m_lastError);
+
+    if (m_pc) {
+        info.insert(QStringLiteral("peerState"), peerStateToString(m_pc->state()));
+        info.insert(QStringLiteral("iceState"), iceStateToString(m_pc->iceState()));
+        info.insert(QStringLiteral("gatheringState"), gatheringStateToString(m_pc->gatheringState()));
+        info.insert(QStringLiteral("bytesSent"), static_cast<qulonglong>(m_pc->bytesSent()));
+        info.insert(QStringLiteral("bytesReceived"), static_cast<qulonglong>(m_pc->bytesReceived()));
+        const auto rttOpt = m_pc->rtt();
+        info.insert(QStringLiteral("rttMs"), rttOpt.has_value() ? static_cast<int>(rttOpt->count()) : -1);
+
+        rtc::Candidate localCand;
+        rtc::Candidate remoteCand;
+        if (m_pc->getSelectedCandidatePair(&localCand, &remoteCand)) {
+            const QString localStr = candidateTypeToString(localCand.type());
+            const QString remoteStr = candidateTypeToString(remoteCand.type());
+            QString pair = QStringLiteral("%1 <-> %2").arg(localStr, remoteStr);
+            if (remoteCand.address().has_value()) {
+                pair.append(QStringLiteral(" (%1)").arg(QString::fromStdString(*remoteCand.address())));
+            }
+            info.insert(QStringLiteral("candidatePair"), pair);
+        } else {
+            info.insert(QStringLiteral("candidatePair"), QString());
+        }
+    } else {
+        info.insert(QStringLiteral("peerState"), QStringLiteral("None"));
+        info.insert(QStringLiteral("iceState"), QStringLiteral("None"));
+        info.insert(QStringLiteral("gatheringState"), QStringLiteral("None"));
+        info.insert(QStringLiteral("bytesSent"), static_cast<qulonglong>(0));
+        info.insert(QStringLiteral("bytesReceived"), static_cast<qulonglong>(0));
+        info.insert(QStringLiteral("rttMs"), -1);
+        info.insert(QStringLiteral("candidatePair"), QString());
+    }
+    return info;
+}
+
 void WebRtcSession::connectToRemote(const QString &remoteId)
 {
     const QString normalized = WebRtcUtils::normalizeRemoteId(remoteId);
@@ -185,8 +302,12 @@ void WebRtcSession::connectToRemote(const QString &remoteId)
     m_shouldBeConnected = true;
     m_reconnectHalted = false;
     m_tlsRejected = false;
+    m_reconnectCount = 0;
+    m_lastError.clear();
     resetBackoff();
 
+    qCDebug(lcSpinfishWebRtc) << "WebRTC connecting to Remote ID:" << normalized
+                              << "signaling:" << signalingUrl().toString();
     startAttempt();
 }
 
@@ -644,6 +765,8 @@ void WebRtcSession::onSignalingTextReceived(const QString &message)
     if (type == QLatin1String("error")) {
         const QString errMsg = obj.value(QStringLiteral("error")).toString(
             obj.value(QStringLiteral("message")).toString(tr("Signaling error")));
+        m_lastError = errMsg;
+        qCDebug(lcSpinfishWebRtc) << "WebRTC signaling error:" << errMsg;
         m_connectTimer.stop();
         emit apiTransportError(errMsg);
         teardownPeerConnection(true, errMsg);
@@ -662,6 +785,8 @@ void WebRtcSession::onSignalingError(QAbstractSocket::SocketError error)
         return;
     }
     const QString msg = m_signalingWs ? m_signalingWs->errorString() : tr("Signaling WebSocket error");
+    m_lastError = msg;
+    qCDebug(lcSpinfishWebRtc) << "WebRTC signaling socket error:" << msg;
     if (m_apiState == IMaTransport::ConnectionState::Connecting) {
         m_connectTimer.stop();
         emit apiTransportError(msg);
@@ -710,6 +835,8 @@ void WebRtcSession::onReconnectTimer()
         return;
     }
     if (m_apiState == IMaTransport::ConnectionState::Disconnected) {
+        ++m_reconnectCount;
+        qCDebug(lcSpinfishWebRtc) << "WebRTC reconnect attempt #" << m_reconnectCount;
         startAttempt();
     }
 }
@@ -720,6 +847,8 @@ void WebRtcSession::onConnectTimeout()
         return;
     }
     const QString msg = tr("WebRTC connection timed out");
+    m_lastError = msg;
+    qCDebug(lcSpinfishWebRtc) << msg;
     emit apiTransportError(msg);
     teardownPeerConnection(true, msg);
     if (m_signalingWs && m_signalingWs->state() != QAbstractSocket::UnconnectedState) {
@@ -1034,6 +1163,8 @@ void WebRtcSession::onPeerStateFailed(quint64 gen)
     }
     m_connectTimer.stop();
     const QString msg = tr("WebRTC peer connection failed");
+    m_lastError = msg;
+    qCDebug(lcSpinfishWebRtc) << msg;
     emit apiTransportError(msg);
     teardownPeerConnection(true, msg);
     failAllHttpRequests(msg);
@@ -1048,6 +1179,8 @@ void WebRtcSession::onApiChannelOpen(quint64 gen)
     if (gen != m_generation) {
         return;
     }
+    qCDebug(lcSpinfishWebRtc) << "WebRTC ma-api DataChannel open";
+    m_lastError.clear();
     m_connectTimer.stop();
     resetBackoff();
     setApiState(IMaTransport::ConnectionState::Connected);
@@ -1060,6 +1193,8 @@ void WebRtcSession::onApiChannelClosed(quint64 gen, const QString &reason)
     if (gen != m_generation || m_apiState == IMaTransport::ConnectionState::Disconnected) {
         return;
     }
+    m_lastError = reason;
+    qCDebug(lcSpinfishWebRtc) << "WebRTC ma-api DataChannel closed:" << reason;
     m_connectTimer.stop();
     teardownPeerConnection(true, reason);
     failAllHttpRequests(reason);
@@ -1074,6 +1209,8 @@ void WebRtcSession::onApiChannelError(quint64 gen, const QString &error)
     if (gen != m_generation) {
         return;
     }
+    m_lastError = error;
+    qCDebug(lcSpinfishWebRtc) << "WebRTC ma-api DataChannel error:" << error;
     emit apiTransportError(error);
 }
 
@@ -1339,6 +1476,7 @@ void WebRtcSession::onSendspinChannelOpen(quint64 gen)
     if (gen != m_generation) {
         return;
     }
+    qCDebug(lcSpinfishWebRtc) << "WebRTC sendspin DataChannel open";
     emit sendspinOpened();
 }
 
@@ -1347,6 +1485,7 @@ void WebRtcSession::onSendspinChannelClosed(quint64 gen, const QString &reason)
     if (gen != m_generation) {
         return;
     }
+    qCDebug(lcSpinfishWebRtc) << "WebRTC sendspin DataChannel closed:" << reason;
     m_sendspinChannel.reset();
     emit sendspinClosed(reason);
 }
@@ -1356,6 +1495,8 @@ void WebRtcSession::onSendspinChannelError(quint64 gen, const QString &error)
     if (gen != m_generation) {
         return;
     }
+    m_lastError = error;
+    qCDebug(lcSpinfishWebRtc) << "WebRTC sendspin DataChannel error:" << error;
     emit sendspinError(error);
 }
 

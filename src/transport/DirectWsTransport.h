@@ -33,6 +33,9 @@ public:
     ~DirectWsTransport() override;
 
     ConnectionState state() const override;
+    int reconnectCount() const;
+    QString lastErrorString() const;
+    QUrl endpointUrl() const;
 
     /** @brief Opens a WebSocket to ws(s)://host:port/ws with automatic reconnect. */
     void connectToServer(const QUrl &wsUrl) override;
@@ -75,6 +78,8 @@ private:
     bool m_tlsRejected = false;
     bool m_isOnline = true;
     int m_backoffMs = 1000;
+    int m_reconnectCount = 0;
+    QString m_lastErrorString;
 };
 
 } // namespace ma

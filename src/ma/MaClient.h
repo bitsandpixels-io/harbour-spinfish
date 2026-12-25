@@ -59,6 +59,14 @@ public:
     QString lastError() const;
     QUrl serverBaseUrl() const;
     QString accessToken() const;
+    QString stateLabel() const;
+
+    int pendingCallCount() const;
+    int lastRpcLatencyMs() const;
+    int avgRpcLatencyMs() const;
+    quint64 totalCommandsSent() const;
+    quint64 totalCommandTimeouts() const;
+    quint64 totalCommandErrors() const;
 
     /** @brief Connects to baseUrl and authenticates immediately using an existing access token. */
     void connectAndAuthenticate(const QUrl &baseUrl, const QString &accessToken);
@@ -120,6 +128,7 @@ private:
     struct PendingCall {
         QString command;
         ResponseCallback callback;
+        qint64 sentAtMs = 0;
         qint64 deadlineMs = 0;
         QPointer<QObject> context;
         bool hasContext = false;
@@ -152,6 +161,11 @@ private:
     QElapsedTimer m_clock;
     QTimer m_timeoutTimer;
     qint64 m_armedDeadlineMs = 0;
+    int m_lastRpcLatencyMs = -1;
+    double m_avgRpcLatencyMs = -1.0;
+    quint64 m_totalCommandsSent = 0;
+    quint64 m_totalCommandTimeouts = 0;
+    quint64 m_totalCommandErrors = 0;
 };
 
 } // namespace ma

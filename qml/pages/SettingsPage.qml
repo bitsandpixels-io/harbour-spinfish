@@ -63,11 +63,22 @@ Page {
         }
     }
 
+    RemorsePopup {
+        id: clearSecretsRemorse
+    }
+
     SilicaFlickable {
         anchors.fill: parent
         anchors.bottomMargin: appWindow.miniPlayerHeight
         clip: true
         contentHeight: column.height + Theme.paddingLarge
+
+        PullDownMenu {
+            MenuItem {
+                text: qsTr("Diagnostics")
+                onClicked: pageStack.push(Qt.resolvedUrl("DiagnosticsPage.qml"))
+            }
+        }
 
         Column {
             id: column
@@ -354,6 +365,30 @@ Page {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: qsTr("Clear Artwork Cache")
                 onClicked: appController.clearArtworkCache()
+            }
+
+            SectionHeader {
+                text: qsTr("Live Debug & Diagnostics")
+            }
+
+            TextSwitch {
+                text: qsTr("Log Debug Events to Journal")
+                description: qsTr("Write verbose spinfish.* diagnostics live to systemd-journald")
+                checked: appController.journalLoggingEnabled
+                onClicked: appController.journalLoggingEnabled = checked
+            }
+
+            ButtonLayout {
+                Button {
+                    text: qsTr("Open Diagnostics")
+                    onClicked: pageStack.push(Qt.resolvedUrl("DiagnosticsPage.qml"))
+                }
+                Button {
+                    text: qsTr("Clear Stored Secrets")
+                    onClicked: clearSecretsRemorse.execute(
+                                   qsTr("Clearing all stored secrets"),
+                                   function() { appController.clearStoredSecrets() })
+                }
             }
         }
 

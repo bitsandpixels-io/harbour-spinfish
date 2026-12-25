@@ -26,6 +26,7 @@ public:
         uint64_t hardResyncs = 0;
         uint64_t slipCorrections = 0;
         size_t bufferedBytes = 0;
+        size_t capacityBytes = kRingCapacityBytes;
     };
 
     JitterBuffer();

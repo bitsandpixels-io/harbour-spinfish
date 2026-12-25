@@ -1,5 +1,6 @@
 #include "sendspin/AudioOutputSink.h"
 
+#include "app/DebugLog.h"
 #include "sendspin/ClockSyncFilter.h"
 #include "sendspin/JitterBuffer.h"
 
@@ -11,14 +12,33 @@
 
 namespace ma {
 
+namespace {
+int toTelemetryState(QAudio::State state)
+{
+    switch (state) {
+    case QAudio::ActiveState:
+        return 1;
+    case QAudio::IdleState:
+        return 2;
+    case QAudio::SuspendedState:
+        return 3;
+    case QAudio::StoppedState:
+    default:
+        return 0;
+    }
+}
+} // namespace
+
 JitterIODevice::JitterIODevice(JitterBuffer *jitter,
                                const ClockSyncFilter *clock,
                                QAudioOutput *ownerOutput,
+                               std::atomic<qint64> *outputLatencyUsOut,
                                QObject *parent)
     : QIODevice(parent)
     , m_jitter(jitter)
     , m_clock(clock)
     , m_output(ownerOutput)
+    , m_outputLatencyUsOut(outputLatencyUsOut)
 {
 }
 
@@ -54,6 +74,9 @@ qint64 JitterIODevice::readData(char *data, qint64 maxlen)
         if (periodBytes > 0) {
             outputLatencyUs += (static_cast<int64_t>(periodBytes) * 1000000LL) / (m_bytesPerSecond * 2LL);
         }
+    }
+    if (m_outputLatencyUsOut) {
+        m_outputLatencyUsOut->store(outputLatencyUs, std::memory_order_relaxed);
     }
 
     const size_t readCount = m_jitter->pull(reinterpret_cast<uint8_t *>(data),
@@ -130,10 +153,58 @@ bool AudioOutputSink::needsRecovery() const
     return m_needsRecovery.load(std::memory_order_acquire);
 }
 
+QString AudioOutputSink::audioStateLabel() const
+{
+    switch (m_telemetryAudioState.load(std::memory_order_acquire)) {
+    case 1:
+        return QStringLiteral("Active");
+    case 2:
+        return QStringLiteral("Idle");
+    case 3:
+        return QStringLiteral("Suspended");
+    case 4:
+        return QStringLiteral("Quiesced");
+    case 0:
+    default:
+        return QStringLiteral("Stopped");
+    }
+}
+
+int AudioOutputSink::activeSampleRate() const
+{
+    return m_telemetrySampleRate.load(std::memory_order_relaxed);
+}
+
+int AudioOutputSink::activeChannels() const
+{
+    return m_telemetryChannels.load(std::memory_order_relaxed);
+}
+
+int AudioOutputSink::activeOutputBits() const
+{
+    return m_telemetryOutputBits.load(std::memory_order_relaxed);
+}
+
+int AudioOutputSink::deviceBufferBytes() const
+{
+    return m_telemetryBufferBytes.load(std::memory_order_relaxed);
+}
+
+int AudioOutputSink::devicePeriodBytes() const
+{
+    return m_telemetryPeriodBytes.load(std::memory_order_relaxed);
+}
+
+qint64 AudioOutputSink::lastOutputLatencyUs() const
+{
+    return m_telemetryOutputLatencyUs.load(std::memory_order_relaxed);
+}
+
 void AudioOutputSink::probeCapabilities()
 {
     const bool sup32 = (negotiateOutputBits(48000, 2, 32) == 32);
     m_supports32Bit.store(sup32, std::memory_order_release);
+    qCDebug(lcSpinfishAudio) << "Probed audio capabilities: 32-bit supported =" << sup32;
 }
 
 int AudioOutputSink::negotiateOutputBitsForStream(int sampleRate, int channels, int requestedBits)
@@ -208,20 +279,38 @@ void AudioOutputSink::startStream(int sampleRate, int channels, int outputBits, 
     connect(m_audioOutput.get(), &QAudioOutput::stateChanged,
             this, &AudioOutputSink::onAudioStateChanged);
 
-    m_ioDevice.reset(new JitterIODevice(m_jitter, m_clock, m_audioOutput.get(), this));
+    m_ioDevice.reset(new JitterIODevice(m_jitter,
+                                        m_clock,
+                                        m_audioOutput.get(),
+                                        &m_telemetryOutputLatencyUs,
+                                        this));
     m_ioDevice->setBytesPerSecond(bytesPerSec);
     m_ioDevice->open(QIODevice::ReadOnly | QIODevice::Unbuffered);
 
     applyEffectiveVolume();
     m_audioOutput->start(m_ioDevice.get());
 
+    m_telemetrySampleRate.store(fmt.sampleRate(), std::memory_order_relaxed);
+    m_telemetryChannels.store(fmt.channelCount(), std::memory_order_relaxed);
+    m_telemetryOutputBits.store(fmt.sampleSize(), std::memory_order_relaxed);
+    m_telemetryBufferBytes.store(m_audioOutput->bufferSize(), std::memory_order_relaxed);
+    m_telemetryPeriodBytes.store(m_audioOutput->periodSize(), std::memory_order_relaxed);
+    m_telemetryAudioState.store(toTelemetryState(m_audioOutput->state()), std::memory_order_release);
+
     if (m_audioOutput->error() != QAudio::NoError) {
         m_needsRecovery.store(true, std::memory_order_release);
+        qCWarning(lcSpinfishAudio) << "Audio output start error:" << static_cast<int>(m_audioOutput->error());
         emit audioError(tr("Audio output start error (%1)")
                             .arg(static_cast<int>(m_audioOutput->error())));
         return;
     }
 
+    qCDebug(lcSpinfishAudio) << "Audio stream started:"
+                             << fmt.sampleRate() << "Hz,"
+                             << fmt.channelCount() << "ch,"
+                             << fmt.sampleSize() << "bit,"
+                             << "bufBytes=" << m_audioOutput->bufferSize()
+                             << "periodBytes=" << m_audioOutput->periodSize();
     emit streamStarted(fmt.sampleRate(), fmt.channelCount(), fmt.sampleSize());
 }
 
@@ -231,6 +320,10 @@ void AudioOutputSink::stopStream()
     m_streamConfigured = false;
     m_hasBeenActive = false;
     m_needsRecovery.store(false, std::memory_order_release);
+    m_telemetryAudioState.store(0, std::memory_order_release);
+    m_telemetryBufferBytes.store(0, std::memory_order_relaxed);
+    m_telemetryPeriodBytes.store(0, std::memory_order_relaxed);
+    m_telemetryOutputLatencyUs.store(0, std::memory_order_relaxed);
     m_suspendDebounceTimer.stop();
     m_resumeCheckTimer.stop();
     if (m_audioOutput) {
@@ -251,9 +344,12 @@ void AudioOutputSink::quiesceForPause()
     if (!m_streamConfigured) {
         return;
     }
+    qCDebug(lcSpinfishAudio) << "Quiescing audio sink for pause";
     m_expectingStop = true;
     m_hasBeenActive = false;
     m_needsRecovery.store(true, std::memory_order_release);
+    m_telemetryAudioState.store(4, std::memory_order_release);
+    m_telemetryOutputLatencyUs.store(0, std::memory_order_relaxed);
     m_suspendDebounceTimer.stop();
     m_resumeCheckTimer.stop();
     if (m_audioOutput) {
@@ -331,6 +427,9 @@ void AudioOutputSink::applyEffectiveVolume()
 
 void AudioOutputSink::onAudioStateChanged(QAudio::State state)
 {
+    m_telemetryAudioState.store(toTelemetryState(state), std::memory_order_release);
+    qCDebug(lcSpinfishAudio) << "Audio sink state:" << static_cast<int>(state)
+                             << "expectingStop=" << m_expectingStop;
     if (m_expectingStop) {
         return;
     }

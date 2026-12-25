@@ -1,9 +1,12 @@
 #include "ma/MaClient.h"
 
+#include "app/DebugLog.h"
+
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QVariant>
 
+#include <cmath>
 #include <limits>
 
 namespace ma {
@@ -75,6 +78,57 @@ QUrl MaClient::serverBaseUrl() const
 QString MaClient::accessToken() const
 {
     return m_accessToken;
+}
+
+QString MaClient::stateLabel() const
+{
+    switch (m_state) {
+    case ClientState::Disconnected:
+        return QStringLiteral("Disconnected");
+    case ClientState::Connecting:
+        return QStringLiteral("Connecting");
+    case ClientState::Authenticating:
+        return QStringLiteral("Authenticating");
+    case ClientState::CheckingServerInfo:
+        return QStringLiteral("CheckingServerInfo");
+    case ClientState::Ready:
+        return QStringLiteral("Ready");
+    case ClientState::AuthFailed:
+        return QStringLiteral("AuthFailed");
+    case ClientState::SchemaUnsupported:
+        return QStringLiteral("SchemaUnsupported");
+    }
+    return QStringLiteral("Unknown");
+}
+
+int MaClient::pendingCallCount() const
+{
+    return m_pendingCalls.size();
+}
+
+int MaClient::lastRpcLatencyMs() const
+{
+    return m_lastRpcLatencyMs;
+}
+
+int MaClient::avgRpcLatencyMs() const
+{
+    return (m_avgRpcLatencyMs < 0.0) ? -1 : static_cast<int>(std::llround(m_avgRpcLatencyMs));
+}
+
+quint64 MaClient::totalCommandsSent() const
+{
+    return m_totalCommandsSent;
+}
+
+quint64 MaClient::totalCommandTimeouts() const
+{
+    return m_totalCommandTimeouts;
+}
+
+quint64 MaClient::totalCommandErrors() const
+{
+    return m_totalCommandErrors;
 }
 
 QUrl MaClient::buildWebSocketUrl(const QUrl &baseUrl)
@@ -216,7 +270,8 @@ QString MaClient::sendCommand(const QString &command,
     PendingCall call;
     call.command = command;
     call.callback = std::move(callback);
-    call.deadlineMs = m_clock.elapsed() + qMax(1000, timeoutMs);
+    call.sentAtMs = m_clock.elapsed();
+    call.deadlineMs = call.sentAtMs + qMax(1000, timeoutMs);
     if (context) {
         call.context = context;
         call.hasContext = true;
@@ -226,6 +281,7 @@ QString MaClient::sendCommand(const QString &command,
         });
     }
     m_pendingCalls.insert(messageId, std::move(call));
+    ++m_totalCommandsSent;
     rearmTimeoutTimer();
 
     const QString json = QString::fromUtf8(QJsonDocument(msg).toJson(QJsonDocument::Compact));
@@ -438,6 +494,12 @@ void MaClient::onTextMessageReceived(const QString &message)
         if (call.destroyConn) {
             QObject::disconnect(call.destroyConn);
         }
+        const int rttMs = static_cast<int>(qMax<qint64>(0, m_clock.elapsed() - call.sentAtMs));
+        m_lastRpcLatencyMs = rttMs;
+        m_avgRpcLatencyMs = (m_avgRpcLatencyMs < 0.0)
+                                ? static_cast<double>(rttMs)
+                                : (m_avgRpcLatencyMs * 0.8 + static_cast<double>(rttMs) * 0.2);
+
         if (m_pendingCalls.isEmpty()) {
             m_timeoutTimer.stop();
             m_armedDeadlineMs = 0;
@@ -447,17 +509,20 @@ void MaClient::onTextMessageReceived(const QString &message)
         }
 
         if (obj.contains(QStringLiteral("error_code")) && !obj.value(QStringLiteral("error_code")).isNull()) {
+            ++m_totalCommandErrors;
             const QString errCode = obj.value(QStringLiteral("error_code")).toVariant().toString();
             const QString details = obj.value(QStringLiteral("details")).toString();
             const QString errMsg = !details.isEmpty()
                                        ? details
                                        : tr("Server error (%1)").arg(errCode);
+            qCDebug(lcSpinfishMa) << "RPC error for" << call.command << "in" << rttMs << "ms:" << errMsg;
             if (call.callback) {
                 call.callback(QJsonValue(), errMsg);
             }
             return;
         }
 
+        qCDebug(lcSpinfishMa) << "RPC ok:" << call.command << "in" << rttMs << "ms";
         if (call.callback) {
             call.callback(obj.value(QStringLiteral("result")), QString());
         }
@@ -518,6 +583,8 @@ void MaClient::onTimeoutSweep()
         if (call.destroyConn) {
             QObject::disconnect(call.destroyConn);
         }
+        ++m_totalCommandTimeouts;
+        qCDebug(lcSpinfishMa) << "RPC timeout for command:" << call.command;
         if (call.hasContext && call.context.isNull()) {
             continue;
         }
@@ -581,6 +648,7 @@ void MaClient::setState(ClientState state)
         return;
     }
     m_state = state;
+    qCDebug(lcSpinfishMa) << "MaClient state ->" << stateLabel();
     emit stateChanged(m_state);
 }
 
@@ -590,6 +658,9 @@ void MaClient::setLastError(const QString &error)
         return;
     }
     m_lastError = error;
+    if (!error.isEmpty()) {
+        qCDebug(lcSpinfishMa) << "MaClient error:" << error;
+    }
     emit lastErrorChanged();
 }
 

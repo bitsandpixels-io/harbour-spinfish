@@ -4,6 +4,7 @@
 #include <QAudioFormat>
 #include <QIODevice>
 #include <QObject>
+#include <QString>
 #include <QTimer>
 
 #include <atomic>
@@ -27,6 +28,7 @@ public:
     JitterIODevice(JitterBuffer *jitter,
                    const ClockSyncFilter *clock,
                    QAudioOutput *ownerOutput,
+                   std::atomic<qint64> *outputLatencyUsOut = nullptr,
                    QObject *parent = nullptr);
 
     void setBytesPerSecond(int bytesPerSec);
@@ -40,6 +42,7 @@ private:
     JitterBuffer *m_jitter = nullptr;
     const ClockSyncFilter *m_clock = nullptr;
     QAudioOutput *m_output = nullptr;
+    std::atomic<qint64> *m_outputLatencyUsOut = nullptr;
     int m_bytesPerSecond = 192000;
 };
 
@@ -65,6 +68,14 @@ public:
     static int negotiateOutputBits(int sampleRate, int channels, int requestedBits);
     bool supports32Bit() const;
     bool needsRecovery() const;
+
+    QString audioStateLabel() const;
+    int activeSampleRate() const;
+    int activeChannels() const;
+    int activeOutputBits() const;
+    int deviceBufferBytes() const;
+    int devicePeriodBytes() const;
+    qint64 lastOutputLatencyUs() const;
 
 public slots:
     /** @brief Probes default PulseAudio sink for 32-bit PCM support (run on Thread 3). */
@@ -118,6 +129,13 @@ private:
     int m_streamBufferMs = 250;
     std::atomic<bool> m_supports32Bit{false};
     std::atomic<bool> m_needsRecovery{false};
+    std::atomic<int> m_telemetryAudioState{0}; // 0=Stopped, 1=Active, 2=Idle, 3=Suspended, 4=Quiesced
+    std::atomic<int> m_telemetrySampleRate{0};
+    std::atomic<int> m_telemetryChannels{0};
+    std::atomic<int> m_telemetryOutputBits{0};
+    std::atomic<int> m_telemetryBufferBytes{0};
+    std::atomic<int> m_telemetryPeriodBytes{0};
+    std::atomic<qint64> m_telemetryOutputLatencyUs{0};
 };
 
 } // namespace ma

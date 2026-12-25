@@ -2,6 +2,7 @@
 
 #include "AppVersion.h"
 
+#include "app/DebugLog.h"
 #include "app/SecretStore.h"
 #include "app/SettingsStore.h"
 #include "platform/SystemVolumeController.h"
@@ -178,7 +179,11 @@ SendspinPlayer::SendspinPlayer(SettingsStore *settings,
     m_decoderWorker->moveToThread(&m_decoderThread);
     connect(&m_decoderThread, &QThread::finished, m_decoderWorker, &QObject::deleteLater);
     connect(m_decoderWorker, &SendspinDecoderWorker::decoderError,
-            this, &SendspinPlayer::errorOccurred);
+            this, [this](const QString &err) {
+        ++m_decoderErrorCount;
+        qCDebug(lcSpinfishSendspin) << "Decoder error:" << err;
+        emit errorOccurred(err);
+    });
     m_decoderThread.start(QThread::HighPriority);
 
     m_audioSink = new AudioOutputSink(&m_jitterBuffer, &m_clockSync, this);
@@ -344,6 +349,9 @@ void SendspinPlayer::stopTransport(bool clearEndpoint)
         m_maBaseUrl = QUrl();
         m_authToken.fill(QChar(0));
         m_authToken.clear();
+        m_reconnectCount = 0;
+        m_droppedDecoderFrames = 0;
+        m_decoderErrorCount = 0;
     }
     m_wsTransport->disconnectFromEndpoint();
     if (m_webrtcTransport) {
@@ -370,6 +378,93 @@ void SendspinPlayer::clearDirectKeyState()
     if (changed) {
         emit directKeysChanged();
     }
+}
+
+QVariantMap SendspinPlayer::diagnosticsInfo() const
+{
+    QVariantMap info;
+    const JitterBuffer::Stats jb = m_jitterBuffer.stats();
+    const int targetBufMs = m_settings ? m_settings->bufferMs() : 250;
+    const int bufferedMs = m_jitterBuffer.bufferedMs();
+    const int totalDelayMs = static_cast<int>(m_totalPlayoutDelayUs.load(std::memory_order_relaxed) / 1000LL);
+
+    QString modeLabel = QStringLiteral("MA Proxy");
+    QString endpointUrl;
+    if (WebRtcUtils::isWebRtcUrl(m_maBaseUrl)) {
+        modeLabel = QStringLiteral("WebRTC DataChannel");
+        endpointUrl = m_maBaseUrl.toString(QUrl::RemoveUserInfo);
+    } else if (effectiveDirectMode()) {
+        modeLabel = QStringLiteral("Direct Noise_KKpsk2");
+        endpointUrl = buildSendspinUrl().toString(QUrl::RemoveUserInfo);
+    } else {
+        endpointUrl = buildSendspinUrl().toString(QUrl::RemoveUserInfo);
+    }
+
+    QString headerLabel = QStringLiteral("Auto");
+    if (m_detectedAudioHeaderBytes == 13) {
+        headerLabel = QStringLiteral("13-byte");
+    } else if (m_detectedAudioHeaderBytes == 9) {
+        headerLabel = QStringLiteral("9-byte legacy");
+    }
+
+    int fillPercent = 0;
+    if (targetBufMs > 0) {
+        fillPercent = qBound(0, (bufferedMs * 100) / targetBufMs, 100);
+    }
+
+    info.insert(QStringLiteral("enabled"), m_enabled);
+    info.insert(QStringLiteral("connected"), m_connected);
+    info.insert(QStringLiteral("playing"), m_playing);
+    info.insert(QStringLiteral("streamActive"), m_streamActive);
+    info.insert(QStringLiteral("statusText"), m_statusText);
+    info.insert(QStringLiteral("modeLabel"), modeLabel);
+    info.insert(QStringLiteral("endpointUrl"), endpointUrl);
+    info.insert(QStringLiteral("codecBadge"), m_activeCodecBadge);
+    info.insert(QStringLiteral("headerFormat"), headerLabel);
+    info.insert(QStringLiteral("reconnectCount"), m_reconnectCount);
+    info.insert(QStringLiteral("unansweredPings"), m_unansweredTimePings);
+
+    info.insert(QStringLiteral("clockSynchronized"), m_clockSync.isSynchronized());
+    info.insert(QStringLiteral("clockSource"),
+                m_clockSync.usingBootTime() ? QStringLiteral("CLOCK_BOOTTIME")
+                                            : QStringLiteral("QElapsedTimer"));
+    info.insert(QStringLiteral("clockRttMs"), static_cast<int>(m_clockSync.lastRttUs() / 1000LL));
+    info.insert(QStringLiteral("clockMinRttMs"), static_cast<int>(m_clockSync.minRttUs() / 1000LL));
+    info.insert(QStringLiteral("clockMedianRttMs"), static_cast<int>(m_clockSync.medianRttUs() / 1000LL));
+    info.insert(QStringLiteral("clockOffsetMs"), static_cast<int>(m_clockSync.offsetUs() / 1000LL));
+    info.insert(QStringLiteral("clockDriftPpm"), m_clockSync.driftPpm());
+    info.insert(QStringLiteral("clockSamples"), m_clockSync.sampleCount());
+    info.insert(QStringLiteral("clockRejectedSamples"), m_clockSync.rejectedCount());
+
+    info.insert(QStringLiteral("bufferedMs"), bufferedMs);
+    info.insert(QStringLiteral("targetBufferMs"), targetBufMs);
+    info.insert(QStringLiteral("btSyncOffsetMs"), m_btSyncOffsetMs);
+    info.insert(QStringLiteral("totalPlayoutDelayMs"), totalDelayMs);
+    info.insert(QStringLiteral("bufferFillPercent"), fillPercent);
+    info.insert(QStringLiteral("bufferedBytes"), static_cast<qulonglong>(jb.bufferedBytes));
+    info.insert(QStringLiteral("bufferCapacityBytes"), static_cast<qulonglong>(jb.capacityBytes));
+    info.insert(QStringLiteral("jitterDriftMs"), static_cast<double>(jb.driftUs) / 1000.0);
+    info.insert(QStringLiteral("underruns"), static_cast<qulonglong>(jb.underruns));
+    info.insert(QStringLiteral("slipCorrections"), static_cast<qulonglong>(jb.slipCorrections));
+    info.insert(QStringLiteral("hardResyncs"), static_cast<qulonglong>(jb.hardResyncs));
+
+    info.insert(QStringLiteral("decoderQueueDepth"),
+                m_inFlightDecoderFrames.load(std::memory_order_acquire));
+    info.insert(QStringLiteral("decoderQueueMax"), kMaxDecoderQueueDepth);
+    info.insert(QStringLiteral("droppedDecoderFrames"), static_cast<qulonglong>(m_droppedDecoderFrames));
+    info.insert(QStringLiteral("decoderErrors"), static_cast<qulonglong>(m_decoderErrorCount));
+
+    if (m_audioSink) {
+        info.insert(QStringLiteral("audioSinkState"), m_audioSink->audioStateLabel());
+        info.insert(QStringLiteral("supports32Bit"), m_audioSink->supports32Bit());
+        info.insert(QStringLiteral("audioNeedsRecovery"), m_audioSink->needsRecovery());
+        info.insert(QStringLiteral("audioSinkLatencyMs"),
+                    static_cast<int>(m_audioSink->lastOutputLatencyUs() / 1000LL));
+        info.insert(QStringLiteral("audioOutputBits"), m_audioSink->activeOutputBits());
+        info.insert(QStringLiteral("audioDeviceBufferBytes"), m_audioSink->deviceBufferBytes());
+        info.insert(QStringLiteral("audioDevicePeriodBytes"), m_audioSink->devicePeriodBytes());
+    }
+    return info;
 }
 
 void SendspinPlayer::setBluetoothAudioActive(bool active, int syncOffsetMs)
@@ -914,6 +1009,8 @@ void SendspinPlayer::onTransportConnected()
     if (sender() && sender() != m_activeTransport) {
         return;
     }
+    qCDebug(lcSpinfishSendspin) << "Sendspin transport connected:"
+                                << (WebRtcUtils::isWebRtcUrl(m_maBaseUrl) ? "WebRTC" : buildSendspinUrl().toString());
     m_reconnectTimer.stop();
     resetReconnectBackoff();
     m_connected = true;
@@ -939,6 +1036,7 @@ void SendspinPlayer::onTransportDisconnected(const QString &reason)
     if (sender() && sender() != m_activeTransport) {
         return;
     }
+    qCDebug(lcSpinfishSendspin) << "Sendspin transport disconnected:" << reason;
     m_clockTimer.stop();
     m_initialStateFallbackTimer.stop();
     m_pauseQuiesceTimer.stop();
@@ -1028,6 +1126,9 @@ void SendspinPlayer::onTransportBinary(const QByteArray &data)
         if (queued >= kMaxDecoderQueueDepth) {
             // Backpressure guard: if the decoder thread ever falls > 64 frames behind,
             // drop excess frames rather than letting queued QMetaObject events eat RAM.
+            ++m_droppedDecoderFrames;
+            qCDebug(lcSpinfishSendspin) << "Dropped audio frame due to decoder queue backpressure:"
+                                        << m_droppedDecoderFrames;
             return;
         }
         m_inFlightDecoderFrames.fetch_add(1, std::memory_order_acq_rel);
@@ -1137,6 +1238,8 @@ void SendspinPlayer::onClockTimer()
         && m_lastServerActivityUs > 0
         && (nowUs - m_lastServerActivityUs) >= 15000000LL) {
         // Connection has gone silent / half-open; force a clean reconnect.
+        qCDebug(lcSpinfishSendspin) << "Sendspin connection silent/half-open ("
+                                    << m_unansweredTimePings << "pings); reconnecting";
         m_unansweredTimePings = 0;
         reconnect();
         return;
@@ -1429,6 +1532,9 @@ void SendspinPlayer::handleStreamStart(const QJsonObject &payload)
     m_activeCodecBadge = tr("%1 %2 / %3-bit")
                              .arg(codec.toUpper(), formatSampleRateKhz(sampleRate))
                              .arg(bitDepth);
+    qCDebug(lcSpinfishSendspin) << "Sendspin stream/start:" << m_activeCodecBadge
+                                << "ch=" << channels << "outBits=" << outputBits
+                                << "bufMs=" << bufMs << "btOffsetMs=" << m_btSyncOffsetMs;
     emit streamInfoChanged();
 
     if (m_pendingVolumeSync) {
@@ -1454,6 +1560,7 @@ void SendspinPlayer::handleStreamStart(const QJsonObject &payload)
 
 void SendspinPlayer::handleStreamClear()
 {
+    qCDebug(lcSpinfishSendspin) << "Sendspin stream/clear";
     QMetaObject::invokeMethod(m_decoderWorker, "flushStream", Qt::QueuedConnection);
 }
 
@@ -1463,6 +1570,7 @@ void SendspinPlayer::handleStreamEnd()
     if (!m_streamActive) {
         return;
     }
+    qCDebug(lcSpinfishSendspin) << "Sendspin stream/end";
     m_streamActive = false;
     m_activeCodec.clear();
     m_detectedAudioHeaderBytes = 0;
@@ -1575,6 +1683,9 @@ void SendspinPlayer::scheduleReconnect()
     if (m_reconnectTimer.isActive() || !m_isOnline) {
         return;
     }
+    ++m_reconnectCount;
+    qCDebug(lcSpinfishSendspin) << "Scheduling Sendspin reconnect #" << m_reconnectCount
+                                << "in" << m_reconnectBackoffMs << "ms";
     m_reconnectTimer.start(m_reconnectBackoffMs);
     m_reconnectBackoffMs = qMin(m_reconnectBackoffMs * 2, kMaxReconnectBackoffMs);
 }

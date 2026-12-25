@@ -385,6 +385,7 @@ JitterBuffer::Stats JitterBuffer::stats() const
     s.hardResyncs = m_hardResyncs.load(std::memory_order_relaxed);
     s.slipCorrections = m_slipCorrections.load(std::memory_order_relaxed);
     s.bufferedBytes = availableBytes();
+    s.capacityBytes = kRingCapacityBytes;
     return s;
 }
 

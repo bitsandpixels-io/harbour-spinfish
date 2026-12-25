@@ -117,6 +117,10 @@ Page {
 
         PullDownMenu {
             MenuItem {
+                text: qsTr("Diagnostics")
+                onClicked: pageStack.push(Qt.resolvedUrl("DiagnosticsPage.qml"))
+            }
+            MenuItem {
                 text: qsTr("Clear Stored Secrets")
                 onClicked: clearSecretsRemorse.execute(
                                qsTr("Clearing all stored secrets"),

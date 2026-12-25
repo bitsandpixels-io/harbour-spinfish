@@ -12,6 +12,7 @@
 #include <QString>
 #include <QTimer>
 #include <QUrl>
+#include <QVariantMap>
 
 #include <functional>
 #include <memory>
@@ -59,6 +60,7 @@ public:
     IMaTransport::ConnectionState apiState() const;
     QString remoteId() const;
     bool isSendspinChannelOpen() const;
+    QVariantMap diagnosticsInfo() const;
 
     /** @brief Connects to signaling and negotiates a DTLS-pinned PeerConnection + "ma-api" DataChannel. */
     void connectToRemote(const QString &remoteId);
@@ -210,8 +212,10 @@ private:
     bool m_sendspinRequested = false;
     quint64 m_generation = 0;
     int m_backoffMs = 1000;
+    int m_reconnectCount = 0;
     int m_chunkGroupSeq = 0;
     quint64 m_nextHttpReqId = 1;
+    QString m_lastError;
 
     struct IceCandidatePair {
         QString candidate;
