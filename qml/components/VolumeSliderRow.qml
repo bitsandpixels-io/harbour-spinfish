@@ -16,7 +16,7 @@ Row {
         id: muteBtn
         anchors.verticalCenter: parent.verticalCenter
         icon.source: root.volumeMuted
-                     ? "image://theme/icon-m-speaker-off"
+                     ? "image://theme/icon-m-speaker-mute"
                      : "image://theme/icon-m-speaker-on"
         onClicked: appController.playerModel.toggleMute(root.playerId)
     }

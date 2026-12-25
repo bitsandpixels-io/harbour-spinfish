@@ -40,7 +40,7 @@ Page {
         { title: qsTr("Playlists"), mediaType: "playlist", icon: "image://theme/icon-m-media-playlists" },
         { title: qsTr("Radios"), mediaType: "radio", icon: "image://theme/icon-m-media-radio" },
         { title: qsTr("Podcasts"), mediaType: "podcast", icon: "image://theme/icon-m-mic" },
-        { title: qsTr("Audiobooks"), mediaType: "audiobook", icon: "image://theme/icon-m-book" }
+        { title: qsTr("Audiobooks"), mediaType: "audiobook", icon: "image://theme/icon-m-headphone" }
     ]
 
     SilicaFlickable {

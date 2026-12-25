@@ -228,9 +228,8 @@ private:
     std::atomic<int> m_inFlightDecoderFrames{0};
 
     QThread m_decoderThread;
-    QThread m_audioThread;
     SendspinDecoderWorker *m_decoderWorker = nullptr; // owned by m_decoderThread
-    AudioOutputSink *m_audioSink = nullptr;           // owned by m_audioThread
+    AudioOutputSink *m_audioSink = nullptr;           // owned by this (main thread for ResourcePolicyPlugin)
 
     QUrl m_maBaseUrl;
     QString m_authToken;

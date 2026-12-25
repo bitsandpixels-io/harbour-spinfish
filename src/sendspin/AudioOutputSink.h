@@ -44,8 +44,12 @@ private:
 };
 
 /**
- * @brief Dedicated Thread-3 QAudioOutput sink with PulseAudio format probing
+ * @brief Pull-mode QAudioOutput sink with PulseAudio format probing
  *        and Sailfish ohm call/alarm interruption detection.
+ *
+ * Kept on the main Qt thread so QAudioOutput shares thread affinity with
+ * Sailfish's ResourcePolicyPlugin while heavy audio decoding remains offloaded
+ * to SendspinDecoderWorker.
  */
 class AudioOutputSink : public QObject
 {

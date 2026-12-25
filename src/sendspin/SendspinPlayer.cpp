@@ -181,24 +181,15 @@ SendspinPlayer::SendspinPlayer(SettingsStore *settings,
             this, &SendspinPlayer::errorOccurred);
     m_decoderThread.start(QThread::HighPriority);
 
-    m_audioSink = new AudioOutputSink(&m_jitterBuffer, &m_clockSync);
-    m_audioSink->moveToThread(&m_audioThread);
-    connect(&m_audioThread, &QThread::finished, m_audioSink, &QObject::deleteLater);
+    m_audioSink = new AudioOutputSink(&m_jitterBuffer, &m_clockSync, this);
     connect(m_audioSink, &AudioOutputSink::interruptedBySystem,
             this, &SendspinPlayer::onSystemAudioInterrupted);
     connect(m_audioSink, &AudioOutputSink::audioError,
             this, &SendspinPlayer::errorOccurred);
-    m_audioThread.start();
     QMetaObject::invokeMethod(m_audioSink, "probeCapabilities", Qt::QueuedConnection);
-    QMetaObject::invokeMethod(m_audioSink,
-                              "setSoftwareVolumeBypass",
-                              Qt::QueuedConnection,
-                              Q_ARG(bool, m_systemVolume->isAvailable()));
+    m_audioSink->setSoftwareVolumeBypass(m_systemVolume->isAvailable());
     if (!m_systemVolume->isAvailable()) {
-        QMetaObject::invokeMethod(m_audioSink,
-                                  "setVolume",
-                                  Qt::QueuedConnection,
-                                  Q_ARG(double, static_cast<double>(m_volume) / 100.0));
+        m_audioSink->setVolume(static_cast<double>(m_volume) / 100.0);
     }
 
     connect(m_wsTransport.get(), &ISendspinTransport::connected,
@@ -246,12 +237,10 @@ SendspinPlayer::~SendspinPlayer()
     m_authToken.fill(QChar(0));
     m_authToken.clear();
     if (m_audioSink) {
-        QMetaObject::invokeMethod(m_audioSink, "stopStream", Qt::BlockingQueuedConnection);
+        m_audioSink->stopStream();
     }
     m_decoderThread.quit();
     m_decoderThread.wait();
-    m_audioThread.quit();
-    m_audioThread.wait();
 }
 
 bool SendspinPlayer::enabled() const { return m_enabled; }
@@ -1007,7 +996,7 @@ void SendspinPlayer::onTransportBinary(const QByteArray &data)
                 m_pauseQuiesceTimer.start();
             }
             if (m_audioSink && m_audioSink->needsRecovery()) {
-                QMetaObject::invokeMethod(m_audioSink, "ensureActive", Qt::QueuedConnection);
+                m_audioSink->ensureActive();
             }
         }
         if (m_detectedAudioHeaderBytes == 0) {
@@ -1115,7 +1104,7 @@ void SendspinPlayer::onAppActivated()
     updateClockTimerCadence();
     sendClientTime();
     if (m_streamActive && m_playing && m_audioSink && m_audioSink->needsRecovery()) {
-        QMetaObject::invokeMethod(m_audioSink, "ensureActive", Qt::QueuedConnection);
+        m_audioSink->ensureActive();
     }
 }
 
@@ -1152,7 +1141,7 @@ void SendspinPlayer::onPauseQuiesceTimeout()
         m_pauseQuiesceTimer.start();
         return;
     }
-    QMetaObject::invokeMethod(m_audioSink, "quiesceForPause", Qt::QueuedConnection);
+    m_audioSink->quiesceForPause();
 }
 
 void SendspinPlayer::onSystemAudioInterrupted()
@@ -1168,10 +1157,7 @@ void SendspinPlayer::onSystemVolumeAvailableChanged()
 {
     const bool avail = m_systemVolume && m_systemVolume->isAvailable();
     if (m_audioSink) {
-        QMetaObject::invokeMethod(m_audioSink,
-                                  "setSoftwareVolumeBypass",
-                                  Qt::QueuedConnection,
-                                  Q_ARG(bool, avail));
+        m_audioSink->setSoftwareVolumeBypass(avail);
     }
     if (avail) {
         const int sysVol = m_systemVolume->volumePercent();
@@ -1194,10 +1180,7 @@ void SendspinPlayer::onSystemVolumeChanged(int percent)
     if (m_muted && clamped > 0) {
         m_muted = false;
         if (m_audioSink) {
-            QMetaObject::invokeMethod(m_audioSink,
-                                      "setMuted",
-                                      Qt::QueuedConnection,
-                                      Q_ARG(bool, false));
+            m_audioSink->setMuted(false);
         }
         changed = true;
     }
@@ -1249,16 +1232,10 @@ void SendspinPlayer::applyVolumeToOutput(int volumePercent, bool updateSystem)
             m_systemVolume->setVolumePercent(clamped);
         }
         if (m_audioSink) {
-            QMetaObject::invokeMethod(m_audioSink,
-                                      "setSoftwareVolumeBypass",
-                                      Qt::QueuedConnection,
-                                      Q_ARG(bool, true));
+            m_audioSink->setSoftwareVolumeBypass(true);
         }
     } else if (m_audioSink) {
-        QMetaObject::invokeMethod(m_audioSink,
-                                  "setVolume",
-                                  Qt::QueuedConnection,
-                                  Q_ARG(double, static_cast<double>(clamped) / 100.0));
+        m_audioSink->setVolume(static_cast<double>(clamped) / 100.0);
     }
 }
 
@@ -1406,14 +1383,8 @@ void SendspinPlayer::handleStreamStart(const QJsonObject &payload)
         playerStream.value(QStringLiteral("codec_header")).toString().toLatin1());
 
     int outputBits = 16;
-    if (m_audioSink && m_audioThread.isRunning()) {
-        QMetaObject::invokeMethod(m_audioSink,
-                                  "negotiateOutputBitsForStream",
-                                  Qt::BlockingQueuedConnection,
-                                  Q_RETURN_ARG(int, outputBits),
-                                  Q_ARG(int, sampleRate),
-                                  Q_ARG(int, channels),
-                                  Q_ARG(int, bitDepth));
+    if (m_audioSink) {
+        outputBits = m_audioSink->negotiateOutputBitsForStream(sampleRate, channels, bitDepth);
     } else {
         outputBits = AudioOutputSink::negotiateOutputBits(sampleRate, channels, bitDepth);
     }
@@ -1433,13 +1404,9 @@ void SendspinPlayer::handleStreamStart(const QJsonObject &payload)
                               Q_ARG(QByteArray, codecHeader),
                               Q_ARG(int, outputBits));
 
-    QMetaObject::invokeMethod(m_audioSink,
-                              "startStream",
-                              Qt::QueuedConnection,
-                              Q_ARG(int, sampleRate),
-                              Q_ARG(int, channels),
-                              Q_ARG(int, outputBits),
-                              Q_ARG(int, bufMs));
+    if (m_audioSink) {
+        m_audioSink->startStream(sampleRate, channels, outputBits, bufMs);
+    }
 
     m_pauseQuiesceTimer.stop();
     m_streamActive = true;
@@ -1488,7 +1455,9 @@ void SendspinPlayer::handleStreamEnd()
     m_activeCodecBadge.clear();
     emit streamInfoChanged();
     QMetaObject::invokeMethod(m_decoderWorker, "stopStream", Qt::QueuedConnection);
-    QMetaObject::invokeMethod(m_audioSink, "stopStream", Qt::QueuedConnection);
+    if (m_audioSink) {
+        m_audioSink->stopStream();
+    }
     updateClockTimerCadence();
 }
 
@@ -1516,10 +1485,7 @@ void SendspinPlayer::handleServerCommand(const QJsonObject &payload)
         if (!muteKey.isEmpty()) {
             m_muted = playerCmd.value(muteKey).toBool(m_muted);
             if (m_audioSink) {
-                QMetaObject::invokeMethod(m_audioSink,
-                                          "setMuted",
-                                          Qt::QueuedConnection,
-                                          Q_ARG(bool, m_muted));
+                m_audioSink->setMuted(m_muted);
             }
             changed = true;
         }
@@ -1541,7 +1507,7 @@ void SendspinPlayer::handleServerState(const QJsonObject &payload)
         const bool nowPlaying = (playbackState == QLatin1String("playing") && m_streamActive);
         setPlaying(nowPlaying);
         if (nowPlaying && m_audioSink && m_audioSink->needsRecovery()) {
-            QMetaObject::invokeMethod(m_audioSink, "ensureActive", Qt::QueuedConnection);
+            m_audioSink->ensureActive();
         }
     }
 }
