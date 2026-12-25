@@ -79,9 +79,9 @@ AppController::AppController(QObject *parent)
     , m_maClient(new MaClient(m_transportRouter.get(), this))
     , m_playerModel(new PlayerListModel(m_maClient.get(), m_settings.get(), this))
     , m_queueModel(new QueueListModel(m_maClient.get(), m_playerModel.get(), this))
+    , m_keepAlive(new KeepAliveManager(this))
     , m_sendspinPlayer(new SendspinPlayer(m_settings.get(), m_secrets.get(), this))
     , m_mprisAdapter(new MprisAdapter(m_playerModel.get(), m_maClient.get(), m_sendspinPlayer.get(), this))
-    , m_keepAlive(new KeepAliveManager(this))
     , m_bluetoothMonitor(new BluetoothMonitor(m_settings.get(), m_sendspinPlayer.get(), this))
 {
     DebugLog::setJournalLoggingEnabled(m_settings->journalLoggingEnabled());
@@ -99,7 +99,8 @@ AppController::AppController(QObject *parent)
             this, &AppController::actionNotification);
     connect(m_sendspinPlayer.get(), &SendspinPlayer::playerRegistered,
             this, [this]() {
-        if (m_maClient->state() == MaClient::ClientState::Ready
+        if (!m_destroying && m_maClient && m_playerModel
+            && m_maClient->state() == MaClient::ClientState::Ready
             && m_playerModel->localPlayerId().isEmpty()) {
             m_playerModel->refresh();
         }
@@ -112,13 +113,18 @@ AppController::AppController(QObject *parent)
             m_sendspinPlayer.get(), &SendspinPlayer::onOnlineStateChanged);
     connect(m_sendspinPlayer.get(), &SendspinPlayer::playbackStateChanged,
             this, [this]() {
-        m_keepAlive->setActive(m_sendspinPlayer->playing());
+        if (!m_destroying && m_keepAlive && m_sendspinPlayer) {
+            m_keepAlive->setActive(m_sendspinPlayer->playing());
+        }
     });
     connect(m_sendspinPlayer.get(), &SendspinPlayer::interruptedBySystem,
             m_mprisAdapter.get(), &MprisAdapter::handlePause);
     // Keep Sendspin local volume aligned with whatever the user sees in the UI.
     connect(m_sendspinPlayer.get(), &SendspinPlayer::localVolumeSyncRequested,
             this, [this](int volumePercent) {
+        if (m_destroying || !m_playerModel || !m_maClient) {
+            return;
+        }
         const QString localId = m_playerModel->localPlayerId();
         if (!localId.isEmpty()
             && m_maClient->state() == MaClient::ClientState::Ready
@@ -128,7 +134,8 @@ AppController::AppController(QObject *parent)
     });
     connect(m_bluetoothMonitor.get(), &BluetoothMonitor::autoPauseRequested,
             this, [this]() {
-        if (m_mprisAdapter && m_mprisAdapter->playbackStatus() == MprisAdapter::Playing) {
+        if (!m_destroying && m_mprisAdapter
+            && m_mprisAdapter->playbackStatus() == MprisAdapter::Playing) {
             m_mprisAdapter->handlePause();
         }
     });
@@ -174,7 +181,17 @@ AppController::AppController(QObject *parent)
 
 AppController::~AppController()
 {
+    m_destroying = true;
     clearPendingSecrets();
+    if (m_sendspinPlayer) {
+        m_sendspinPlayer->disconnectSession();
+    }
+    if (m_keepAlive) {
+        m_keepAlive->setActive(false);
+    }
+    if (m_maClient) {
+        m_maClient->disconnectFromServer();
+    }
 }
 
 void AppController::setImageProvider(MaImageProvider *provider)

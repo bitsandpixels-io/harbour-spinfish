@@ -235,10 +235,17 @@ SendspinPlayer::SendspinPlayer(SettingsStore *settings,
 
 SendspinPlayer::~SendspinPlayer()
 {
+    m_shouldBeConnected = false;
     m_clockTimer.stop();
     m_reconnectTimer.stop();
     m_initialStateFallbackTimer.stop();
     m_pauseQuiesceTimer.stop();
+    if (m_wsTransport) {
+        disconnect(m_wsTransport.get(), nullptr, this, nullptr);
+    }
+    if (m_webrtcTransport) {
+        disconnect(m_webrtcTransport.get(), nullptr, this, nullptr);
+    }
     m_authToken.fill(QChar(0));
     m_authToken.clear();
     if (m_audioSink) {

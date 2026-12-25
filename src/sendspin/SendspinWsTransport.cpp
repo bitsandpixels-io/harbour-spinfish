@@ -47,8 +47,10 @@ SendspinWsTransport::SendspinWsTransport(SettingsStore *settings, QObject *paren
 
 SendspinWsTransport::~SendspinWsTransport()
 {
+    m_suppressDisconnectSignal = true;
     m_handshakeTimer.stop();
     if (m_socket) {
+        disconnect(m_socket.get(), nullptr, this, nullptr);
         m_socket->abort();
     }
     clearCredentials();

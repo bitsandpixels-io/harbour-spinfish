@@ -225,6 +225,53 @@ private slots:
         ctrl.setJournalLoggingEnabled(false);
     }
 
+    void keepAliveAndAppControllerTeardownAreSafeWhilePlaying()
+    {
+        {
+            ma::KeepAliveManager keepAlive;
+            QCOMPARE(keepAlive.active(), false);
+            keepAlive.setActive(true);
+            QCOMPARE(keepAlive.active(), true);
+            keepAlive.setActive(true); // idempotent
+            keepAlive.setActive(false);
+            QCOMPARE(keepAlive.active(), false);
+            keepAlive.setActive(true);
+            // Destroy KeepAliveManager while active.
+        }
+
+        // Regression test for use-after-free during ~AppController() when Sendspin is
+        // connected and playing while AppController members tear down.
+        QWebSocketServer server(QStringLiteral("keepalive-teardown-test"),
+                                QWebSocketServer::NonSecureMode);
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        QList<QWebSocket *> sockets;
+        QObject::connect(&server, &QWebSocketServer::newConnection, &server, [&]() {
+            while (server.hasPendingConnections()) {
+                QWebSocket *sock = server.nextPendingConnection();
+                sockets.append(sock);
+                QObject::connect(sock, &QWebSocket::textMessageReceived, sock, [sock](const QString &msg) {
+                    const QJsonObject obj = QJsonDocument::fromJson(msg.toUtf8()).object();
+                    if (obj.value(QStringLiteral("type")).toString() == QLatin1String("auth")) {
+                        sock->sendTextMessage(QStringLiteral("{\"type\":\"auth_ok\"}"));
+                    } else if (obj.value(QStringLiteral("type")).toString() == QLatin1String("client/hello")) {
+                        sock->sendTextMessage(QStringLiteral("{\"type\":\"server/hello\",\"payload\":{}}"));
+                        sock->sendTextMessage(QStringLiteral(
+                            "{\"type\":\"stream/start\",\"payload\":{\"player\":{\"codec\":\"pcm\","
+                            "\"sample_rate\":48000,\"channels\":2,\"bit_depth\":16}}}"));
+                    }
+                });
+            }
+        });
+
+        {
+            ma::AppController ctrl;
+            const QUrl url(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()));
+            ctrl.sendspinPlayer()->setServerEndpoint(url, QStringLiteral("tok"));
+            QTRY_VERIFY_WITH_TIMEOUT(ctrl.sendspinPlayer()->playing(), 3000);
+            // Destroy AppController while Sendspin is actively connected & playing.
+        }
+        qDeleteAll(sockets);
+    }
 };
 
 QTEST_MAIN(DebugFeaturesTest)

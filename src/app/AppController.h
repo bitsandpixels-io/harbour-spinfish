@@ -239,12 +239,13 @@ private:
     std::unique_ptr<MaClient> m_maClient;
     std::unique_ptr<PlayerListModel> m_playerModel;
     std::unique_ptr<QueueListModel> m_queueModel;
+    std::unique_ptr<KeepAliveManager> m_keepAlive;
     std::unique_ptr<SendspinPlayer> m_sendspinPlayer;
     std::unique_ptr<MprisAdapter> m_mprisAdapter;
-    std::unique_ptr<KeepAliveManager> m_keepAlive;
     std::unique_ptr<BluetoothMonitor> m_bluetoothMonitor;
     MaImageProvider *m_imageProvider = nullptr;
 
+    bool m_destroying = false;
     bool m_busy = false;
     bool m_connected = false;
     bool m_initialized = false;
