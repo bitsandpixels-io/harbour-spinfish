@@ -63,6 +63,7 @@ class AppController : public QObject
     Q_PROPERTY(QString pendingTlsSubject READ pendingTlsSubject NOTIFY pendingTlsChanged)
     Q_PROPERTY(QString pendingTlsErrorSummary READ pendingTlsErrorSummary NOTIFY pendingTlsChanged)
     Q_PROPERTY(qint64 artworkCacheBytes READ artworkCacheBytes NOTIFY artworkCacheBytesChanged)
+    Q_PROPERTY(bool journalLoggingEnabled READ journalLoggingEnabled WRITE setJournalLoggingEnabled NOTIFY journalLoggingEnabledChanged)
 
 public:
     explicit AppController(QObject *parent = nullptr);
@@ -144,6 +145,15 @@ public:
     /** @brief Removes all user-pinned TLS certificate fingerprints. */
     Q_INVOKABLE void clearTrustedCertificates();
 
+    bool journalLoggingEnabled() const;
+    void setJournalLoggingEnabled(bool enabled);
+
+    /** @brief Returns recent log lines captured from the live debug logger. */
+    Q_INVOKABLE QString recentDebugLogs() const;
+
+    /** @brief Clears the in-memory recent log buffer shown in Diagnostics. */
+    Q_INVOKABLE void clearDebugLogBuffer();
+
     /** @brief Returns true for plain `http://` targeting a non-RFC1918/non-local host (cue the nag dialog). */
     Q_INVOKABLE bool isCleartextRemoteUrl(const QString &rawUrl) const;
     Q_INVOKABLE bool isValidRemoteId(const QString &raw) const;
@@ -180,6 +190,7 @@ signals:
     void sendspinSettingsChanged();
     void artworkCacheBytesChanged();
     void signalingUrlChanged();
+    void journalLoggingEnabledChanged();
 
 private slots:
     void onClientStateChanged();

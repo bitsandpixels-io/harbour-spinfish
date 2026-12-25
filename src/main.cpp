@@ -13,6 +13,7 @@
 
 #include "AppVersion.h"
 #include "app/AppController.h"
+#include "app/DebugLog.h"
 #include "ma/BrowseModel.h"
 #include "ma/HomeModel.h"
 #include "ma/LibraryListModel.h"
@@ -66,6 +67,8 @@ int main(int argc, char *argv[])
     // SailfishApp::application() loads translations/<appname>-<locale>.qm
     // from the application data directory for QLocale::system().
     std::unique_ptr<QGuiApplication> app(SailfishApp::application(argc, argv));
+
+    ma::DebugLog::install();
 
     ma::AppController controller;
     std::unique_ptr<QQuickView> view(SailfishApp::createView());

@@ -20,6 +20,7 @@ constexpr auto kBufferMsKey = "sendspin/bufferMs";
 constexpr auto kBtSyncOffsetMsKey = "bluetooth/syncOffsetMs";
 constexpr auto kAutoPauseBtKey = "bluetooth/autoPauseOnDisconnect";
 constexpr auto kSignalingUrlKey = "connection/signalingUrl";
+constexpr auto kJournalLoggingKey = "debug/journalLogging";
 } // namespace
 
 SettingsStore::SettingsStore(QObject *parent)
@@ -212,6 +213,17 @@ QString SettingsStore::signalingUrl() const
 void SettingsStore::setSignalingUrl(const QString &url)
 {
     m_settings.setValue(QString::fromLatin1(kSignalingUrlKey), url.trimmed());
+    m_settings.sync();
+}
+
+bool SettingsStore::journalLoggingEnabled() const
+{
+    return m_settings.value(QString::fromLatin1(kJournalLoggingKey), false).toBool();
+}
+
+void SettingsStore::setJournalLoggingEnabled(bool enabled)
+{
+    m_settings.setValue(QString::fromLatin1(kJournalLoggingKey), enabled);
     m_settings.sync();
 }
 

@@ -1,5 +1,6 @@
 #include "app/AppController.h"
 
+#include "app/DebugLog.h"
 #include "app/SecretStore.h"
 #include "app/SettingsStore.h"
 #include "ma/MaClient.h"
@@ -80,6 +81,8 @@ AppController::AppController(QObject *parent)
     , m_keepAlive(new KeepAliveManager(this))
     , m_bluetoothMonitor(new BluetoothMonitor(m_settings.get(), m_sendspinPlayer.get(), this))
 {
+    DebugLog::setJournalLoggingEnabled(m_settings->journalLoggingEnabled());
+
     // Give both HTTP and Sendspin access to the shared WebRTC PeerConnection
     // so remote artwork and audio ride along without opening extra connections.
     m_httpClient->setWebRtcSession(m_webrtcSession.get());
@@ -469,6 +472,9 @@ void AppController::initialize()
     m_serverUrl = m_settings->serverUrl();
     emit serverInfoChanged();
 
+    qCDebug(lcSpinfishApp) << "Initializing AppController, savedUrlPresent="
+                           << !m_serverUrl.isEmpty();
+
     m_discovery->startDiscovery();
     setBusy(true);
     setStatusText(tr("Checking saved credentials..."));
@@ -520,6 +526,7 @@ void AppController::connectWithCredentials(const QString &rawUrl,
     setErrorMessage(QString());
     setBusy(true);
     setStatusText(tr("Signing in..."));
+    qCDebug(lcSpinfishApp) << "Connecting with credentials to" << baseUrl.scheme() << baseUrl.host() << baseUrl.port();
 
     m_pendingRetryMode = PendingRetryMode::PasswordLogin;
     m_pendingRetryUrl = baseUrl;
@@ -581,6 +588,7 @@ void AppController::connectWithToken(const QString &rawUrl, const QString &token
     setErrorMessage(QString());
     setBusy(true);
     setStatusText(tr("Connecting..."));
+    qCDebug(lcSpinfishApp) << "Connecting with token to" << baseUrl.scheme() << baseUrl.host() << baseUrl.port();
 
     m_pendingRetryMode = PendingRetryMode::TokenConnect;
     m_pendingRetryUrl = baseUrl;
@@ -682,6 +690,8 @@ void AppController::disconnectAndLogout()
     setBusy(false);
     setStatusText(QString());
     setErrorMessage(QString());
+    qCInfo(lcSpinfishApp) << "Disconnected and logged out";
+
     m_discovery->startDiscovery();
 }
 
@@ -745,7 +755,37 @@ void AppController::clearArtworkCache()
 void AppController::clearTrustedCertificates()
 {
     m_settings->clearAllTrustedCerts();
+    qCInfo(lcSpinfishApp) << "Trusted TLS certificates cleared";
     emit actionNotification(tr("Trusted TLS certificates cleared."));
+}
+
+bool AppController::journalLoggingEnabled() const
+{
+    return DebugLog::isJournalLoggingEnabled();
+}
+
+void AppController::setJournalLoggingEnabled(bool enabled)
+{
+    const bool current = DebugLog::isJournalLoggingEnabled();
+    if (m_settings->journalLoggingEnabled() != enabled) {
+        m_settings->setJournalLoggingEnabled(enabled);
+    }
+    if (current != enabled) {
+        DebugLog::setJournalLoggingEnabled(enabled);
+        emit journalLoggingEnabledChanged();
+        emit actionNotification(enabled ? tr("Live journal debug logging enabled.")
+                                      : tr("Live journal debug logging disabled."));
+    }
+}
+
+QString AppController::recentDebugLogs() const
+{
+    return DebugLog::recentLogsText(120);
+}
+
+void AppController::clearDebugLogBuffer()
+{
+    DebugLog::clearRecentLogs();
 }
 
 void AppController::toggleFavorite(const QString &uri,
@@ -837,6 +877,10 @@ void AppController::onClientStateChanged()
 void AppController::onAuthenticated(const QJsonObject &serverInfo)
 {
     Q_UNUSED(serverInfo)
+    qCInfo(lcSpinfishApp) << "Authenticated to MA server"
+                          << m_maClient->serverBaseUrl().toString(QUrl::RemoveUserInfo)
+                          << "ver=" << m_maClient->serverVersion()
+                          << "schema=" << m_maClient->schemaVersion();
     m_discovery->stopDiscovery();
     clearPendingSecrets();
 
@@ -875,6 +919,7 @@ void AppController::onAuthenticated(const QJsonObject &serverInfo)
 
 void AppController::onAuthenticationFailed(const QString &reason)
 {
+    qCDebug(lcSpinfishApp) << "Authentication failed:" << reason;
     m_persistPendingToken = false;
     clearPendingSecrets();
     setBusy(false);
@@ -885,6 +930,7 @@ void AppController::onAuthenticationFailed(const QString &reason)
 
 void AppController::onSchemaTooOld(int actualVersion, int requiredVersion)
 {
+    qCDebug(lcSpinfishApp) << "Server schema too old:" << actualVersion << "required:" << requiredVersion;
     m_persistPendingToken = false;
     clearPendingSecrets();
     const QString msg = tr("Music Assistant server schema v%1 is too old (requires v%2+).")

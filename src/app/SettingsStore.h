@@ -65,6 +65,10 @@ public:
     QString signalingUrl() const;
     void setSignalingUrl(const QString &url);
 
+    /** @brief Enables live verbose debug logging to the system journal. */
+    bool journalLoggingEnabled() const;
+    void setJournalLoggingEnabled(bool enabled);
+
 private:
     QString certSettingsKey(const QString &hostPort) const;
 

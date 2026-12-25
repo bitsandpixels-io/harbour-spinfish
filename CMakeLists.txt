@@ -90,6 +90,8 @@ set(BUILD_TESTING "${_saved_build_testing}" CACHE BOOL "" FORCE)
 add_library(harbour_ma_core STATIC
     src/app/AppController.h
     src/app/AppController.cpp
+    src/app/DebugLog.h
+    src/app/DebugLog.cpp
     src/app/SecretStore.h
     src/app/SecretStore.cpp
     src/app/SettingsStore.h
